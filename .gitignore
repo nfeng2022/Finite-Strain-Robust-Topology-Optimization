@@ -1,0 +1,12 @@
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+*.egg-info/
+dist/
+build/
+.DS_Store
+# Large HDF5 result archives can be regenerated with examples/run_all.py
+results/*.h5
+results/*.xmf
