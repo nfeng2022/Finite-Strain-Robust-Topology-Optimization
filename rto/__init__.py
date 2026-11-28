@@ -18,7 +18,7 @@ from .config import (
     OptimizationConfig,
     ProblemConfig,
 )
-from .mesh import FEMesh, parse_feap_mesh, build_rect_mesh
+from .mesh import FEMesh, parse_feap_mesh, build_rect_mesh, write_feap_mesh
 from .optimizer import TopologyOptimizer, OptimizationResult
 from .visualization import generate_optimization_gif, generate_comparison_gif
 
@@ -35,6 +35,7 @@ __all__ = [
     "FEMesh",
     "parse_feap_mesh",
     "build_rect_mesh",
+    "write_feap_mesh",
     "TopologyOptimizer",
     "OptimizationResult",
     "generate_optimization_gif",

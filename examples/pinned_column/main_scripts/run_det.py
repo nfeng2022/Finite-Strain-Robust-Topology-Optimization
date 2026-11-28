@@ -1,0 +1,64 @@
+"""Main Script — Pinned Column Deterministic Finite-Strain Topology Optimization.
+
+Loads all model, mesh, solver, and optimization parameters from:
+    ../model_property_cards/det_property_card.py
+Saves HDF5 (.h5) and ParaView XDMF (.xmf) outputs to:
+    ../results/det/
+"""
+
+from __future__ import annotations
+
+import argparse
+from pathlib import Path
+import sys
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+EXAMPLE_DIR = Path(__file__).resolve().parents[1]
+for p in (str(REPO_ROOT), str(EXAMPLE_DIR / "model_property_cards")):
+    if p not in sys.path:
+        sys.path.insert(0, p)
+
+import det_property_card as card
+from rto.optimizer import TopologyOptimizer
+from rto.visualization import generate_comparison_gif, generate_optimization_gif
+
+
+def main(
+    mesh_file: str | Path | None = None,
+    max_loop: int | None = None,
+    save_interval: int | None = None,
+    print_every: int = 10,
+):
+    mesh, cfg = card.build_problem(
+        mesh_file=mesh_file, max_loop=max_loop, save_interval=save_interval
+    )
+    card.RESULTS_DIR.mkdir(parents=True, exist_ok=True)
+    res = TopologyOptimizer(mesh, cfg).run(
+        output_prefix=card.RESULTS_DIR / card.CASE_NAME,
+        print_every=print_every,
+    )
+    generate_optimization_gif(
+        res.h5_path,
+        card.ANIM_DIR / f"{card.CASE_NAME}.gif",
+        title="Pinned Column — Deterministic TO",
+    )
+
+    rob_h5 = EXAMPLE_DIR / "results" / "robust" / "pinned_column_robust.h5"
+    if rob_h5.exists():
+        generate_comparison_gif(
+            res.h5_path,
+            rob_h5,
+            card.ANIM_DIR / "pinned_column_comparison.gif",
+            example_title="Pinned Column: Deterministic vs. Robust TO",
+            rob_subtitle="Robust (Material + Geometric)",
+        )
+    return res
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Run Pinned Column Deterministic TO")
+    parser.add_argument("--mesh-file", type=str, default=None, help="Override FEAP mesh path")
+    parser.add_argument("--max-loop", type=int, default=None, help="Override max iterations")
+    parser.add_argument("--save-interval", type=int, default=None, help="Override snapshot interval")
+    args = parser.parse_args()
+    main(mesh_file=args.mesh_file, max_loop=args.max_loop, save_interval=args.save_interval)

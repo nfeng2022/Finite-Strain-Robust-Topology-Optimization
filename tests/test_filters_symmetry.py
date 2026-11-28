@@ -38,14 +38,20 @@ def test_density_filter_properties():
 
 
 def test_feap_parser_on_repo_meshes():
-    base = Path(__file__).resolve().parents[2]
-    mesh_file = base / "example_compression_block" / "det_to" / "pressure_block_80x80.txt"
-    if mesh_file.exists():
+    repo_root = Path(__file__).resolve().parents[1]
+    expected = [
+        (repo_root / "examples/compression_block/mesh/pressure_block_80x80.txt", 80, 80, 81),
+        (repo_root / "examples/compression_block/mesh/pressure_block_160x160.txt", 160, 160, 161),
+        (repo_root / "examples/clamped_beam/mesh/clamped_beam_120x40.txt", 120, 40, 5),
+        (repo_root / "examples/pinned_column/mesh/pinned_column_60x180_P1500.txt", 60, 180, 3),
+    ]
+    for mesh_file, nx, ny, nloads in expected:
+        assert mesh_file.exists(), f"Missing mesh file: {mesh_file}"
         mesh = parse_feap_mesh(mesh_file)
-        assert mesh.nelx == 80 and mesh.nely == 80
-        assert mesh.nele == 6400 and mesh.nnodes == 6561
+        assert mesh.nelx == nx and mesh.nely == ny
+        assert mesh.nele == nx * ny and mesh.nnodes == (nx + 1) * (ny + 1)
         assert mesh.is_uniform
-        assert len(mesh.nodal_loads) == 81
+        assert len(mesh.nodal_loads) == nloads
 
 
 def test_end_to_end_mini_optimization_and_h5_xdmf(tmp_path):

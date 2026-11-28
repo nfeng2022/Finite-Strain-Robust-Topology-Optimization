@@ -20,7 +20,7 @@ class MaterialConfig:
     interp_flag: bool = True      # Enable linear energy interpolation scheme
     c0: float = 0.1               # Initial Heaviside cutoff c in gamma(rho)
     dc: float = 0.02              # Adaptive increment for cutoff c
-    c_max: float = 0.9            # Maximum allowed cutoff c
+    c_max: float = 1.05           # Maximum allowed cutoff c (Paper Section 2.2.2: c in [0.1, 1.0])
     beta0: float = 120.0          # Slope parameter beta_0 in gamma(rho)
     tolj_gauss: float = 0.005     # Minimum acceptable det(F) at Gauss points
 
@@ -132,7 +132,7 @@ class NonlinearSolverConfig:
     max_iter: int = 10            # Max NR iterations per load step
     tol_cr: float = 1e-12         # Convergence tolerance
     tol_rforce: bool = False      # False -> Energy norm |du^T R|, True -> ||R||_2
-    max_c_updates: int = 40       # Max adaptive c updates per FEA solve
+    max_c_updates: int = 50       # Max adaptive c updates per FEA solve
     verbose: bool = False
 
 

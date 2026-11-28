@@ -97,7 +97,7 @@ All three benchmark problems from Section 7 of the paper were run in both **dete
 
 | Example | Mesh (`nelx × nely`) | Mode | Uncertainties ($m$) | Iterations | Final Objective $\mathcal{F}_0$ | Mean $\mathbb{E}[f_0]$ | Std $\mathrm{Std}[f_0]$ | Volume Frac. |
 | :--- | :---: | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| **Compression Block** | `80 × 80` | Deterministic | — (`0`) | 500 | `39.06` | `39.06` | `0.00` | `0.5000` |
+| **Compression Block** | `80 × 80` | Deterministic | — (`0`) | 820 | `38.88` | `38.88` | `0.00` | `0.5000` |
 | **Compression Block** | `80 × 80` | Robust ($\alpha=1$) | Load + Mat + Geo (`11`) | 500 | `58.80` | `48.05` | `10.75` | `0.5000` |
 | **Clamped Beam** | `120 × 40` | Deterministic | — (`0`) | 550 | `19,206.18` | `19,206.18` | `0.00` | `0.2000` |
 | **Clamped Beam** | `120 × 40` | Robust ($\alpha=1$) | Load + Mat (`5`) | 550 | `26,030.13` | `21,672.49` | `4,357.63` | `0.2000` |
@@ -146,7 +146,7 @@ Finite-Strain-Robust-Topology-Optimization/
 ├── rto/
 │   ├── __init__.py           # Public package exports
 │   ├── config.py             # Dataclasses for material, section, UQ, solver, and optimizer settings
-│   ├── mesh.py               # Structured Q4 mesh builder, FEAP .txt parser, DOF/COO index maps
+│   ├── mesh.py               # Structured Q4 mesh builder, FEAP .txt parser/writer, DOF/COO index maps
 │   ├── element.py            # 2D Q4 shape functions, Gauss integration, Bm/BmL operators, linear Ktl
 │   ├── kernels.py            # Numba parallel kernels: Neo-Hookean (P, A4, A6, A8), FEA, UQ1/UQ2, Adjoint
 │   ├── random_field.py       # Kronecker Karhunen-Loève (KL) expansion & Monte Carlo field sampler
@@ -158,10 +158,22 @@ Finite-Strain-Robust-Topology-Optimization/
 │   ├── optimizer.py          # Main TopologyOptimizer loop with continuation and checkpoint streaming
 │   └── visualization.py      # Animated GIF & side-by-side comparison generator from HDF5 archives
 ├── examples/
-│   ├── run_compression_block.py   # Example 1: Compression Block (Section 7.1)
-│   ├── run_clamped_beam.py        # Example 2: Clamped Beam (Section 7.2 & Appendix D)
-│   ├── run_pinned_column.py       # Example 3: Pinned Column (Section 7.3 & Appendix E)
-│   └── run_all.py                 # Batch runner for all three examples
+│   ├── run_all.py            # Batch runner for all three examples (det + robust)
+│   ├── compression_block/    # Example 1: Compression Block (Section 7.1)
+│   │   ├── main_scripts/           # run_det.py, run_robust.py
+│   │   ├── model_property_cards/   # det_property_card.py, robust_property_card.py
+│   │   ├── mesh/                   # pressure_block_80x80.txt, pressure_block_160x160.txt
+│   │   └── results/                # det/ & robust/ (.h5 and .xmf ParaView outputs)
+│   ├── clamped_beam/         # Example 2: Clamped Beam (Section 7.2 & Appendix D)
+│   │   ├── main_scripts/           # run_det.py, run_robust.py
+│   │   ├── model_property_cards/   # det_property_card.py, robust_property_card.py
+│   │   ├── mesh/                   # clamped_beam_120x40.txt
+│   │   └── results/                # det/ & robust/ (.h5 and .xmf ParaView outputs)
+│   └── pinned_column/        # Example 3: Pinned Column (Section 7.3 & Appendix E)
+│       ├── main_scripts/           # run_det.py, run_robust.py
+│       ├── model_property_cards/   # det_property_card.py, robust_property_card.py
+│       ├── mesh/                   # pinned_column_60x180_P1500.txt
+│       └── results/                # det/ & robust/ (.h5 and .xmf ParaView outputs)
 ├── tests/
 │   ├── test_constitutive.py       # Tensor derivatives (P, A4, A6, A8), Heaviside, Kronecker KL tests
 │   ├── test_filters_symmetry.py   # Symmetry adjointness, density filter, FEAP parser, H5/XDMF I/O tests
@@ -179,26 +191,35 @@ Finite-Strain-Robust-Topology-Optimization/
 
 ### Running the Benchmark Examples (CLI)
 
-Each example script supports `--mode {det,robust,both}`, mesh resolution (`--nelx`, `--nely`), iteration count (`--max-loop`), and snapshot frequency (`--save-interval`). You can control Numba thread parallelism via `NUMBA_NUM_THREADS`.
+Each example is organized into four clean subfolders under `examples/<example_name>/`:
+- **`mesh/`** — FEAP-format `.txt` finite-element mesh files (coordinates, Q4 connectivity, supports, and loads).
+- **`model_property_cards/`** — Dedicated parameter scripts (`det_property_card.py`, `robust_property_card.py`) centralizing all material, section, UQ, nonlinear solver, continuation, projection, symmetry, and MMA settings for convenient editing.
+- **`main_scripts/`** — Lightweight execution drivers (`run_det.py`, `run_robust.py`) that read the property card, run the optimization, and export ParaView + GIF outputs.
+- **`results/{det,robust}/`** — Output `.h5` (complete analysis archive) and `.xmf` (ParaView metadata) files.
+
+You can run any example directly from the repository root (and optionally override `--mesh-file`, `--max-loop`, or `--save-interval`, or set `NUMBA_NUM_THREADS`):
 
 ```bash
-# Example 1: Compression Block (deterministic + robust)
-python examples/run_compression_block.py --mode both --nelx 80 --nely 80 --max-loop 500
+# Example 1: Compression Block (deterministic & robust)
+python examples/compression_block/main_scripts/run_det.py
+python examples/compression_block/main_scripts/run_robust.py
 
-# Example 2: Clamped Beam (deterministic + robust)
-python examples/run_clamped_beam.py --mode both --nelx 120 --nely 40 --max-loop 550
+# Example 2: Clamped Beam (deterministic & robust)
+python examples/clamped_beam/main_scripts/run_det.py
+python examples/clamped_beam/main_scripts/run_robust.py
 
-# Example 3: Pinned Column (deterministic + robust)
-python examples/run_pinned_column.py --mode both --nelx 60 --nely 180 --max-loop 520
+# Example 3: Pinned Column (deterministic & robust)
+python examples/pinned_column/main_scripts/run_det.py
+python examples/pinned_column/main_scripts/run_robust.py
 
 # Run all three examples sequentially
 python examples/run_all.py
 ```
 
-By default, each run saves:
-- `results/<case_name>.h5` — complete analysis archive (mesh, config JSON, KL eigenmodes/eigenvalues, full iteration convergence history, and per-snapshot element/nodal fields).
-- `results/<case_name>.xmf` — ParaView XDMF 2.0 temporal collection referencing `<case_name>.h5`.
-- `docs/animations/<case_name>.gif` — animated topology evolution with live objective and volume-fraction curves.
+Each run writes:
+- `examples/<example>/results/<det|robust>/<case_name>.h5` — complete analysis archive (mesh, config JSON, KL eigenmodes/eigenvalues, full iteration convergence history, and per-snapshot element/nodal fields).
+- `examples/<example>/results/<det|robust>/<case_name>.xmf` — ParaView XDMF 2.0 temporal collection referencing `<case_name>.h5`.
+- `docs/animations/<case_name>.gif` — animated topology evolution with live objective and volume-fraction curves (plus side-by-side comparison GIF once both modes exist).
 
 ---
 
@@ -252,9 +273,9 @@ generate_optimization_gif(result.h5_path, "docs/animations/my_robust_block.gif",
 
 ### Visualization in ParaView
 
-Every optimization writes paired `.h5` and `.xmf` files into `results/`. To inspect and animate the results in **ParaView**:
+Every optimization writes paired `.h5` and `.xmf` files into `examples/<example>/results/<det|robust>/`. To inspect and animate the results in **ParaView**:
 
-1. Launch **ParaView** ($\ge 5.10$) and open `results/<case_name>.xmf`.
+1. Launch **ParaView** ($\ge 5.10$) and open `examples/<example>/results/<det|robust>/<case_name>.xmf`.
 2. When prompted for a reader, choose **XDMF Reader** (XDMF 2.0) and click **Apply**.
 3. Select the field to color by in the toolbar:
    - **`density`** *(Cell Data)* — projected physical density $\bar{x} \in [0, 1]$

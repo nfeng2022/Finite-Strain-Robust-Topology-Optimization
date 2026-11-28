@@ -7,6 +7,8 @@ __pycache__/
 dist/
 build/
 .DS_Store
-# Large HDF5 result archives can be regenerated with examples/run_all.py
+# Large HDF5/XDMF result archives can be regenerated with the example scripts
 results/*.h5
 results/*.xmf
+examples/**/results/**/*.h5
+examples/**/results/**/*.xmf

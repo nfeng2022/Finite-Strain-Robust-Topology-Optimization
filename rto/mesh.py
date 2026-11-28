@@ -308,3 +308,35 @@ def build_rect_mesh(
         nodal_loads=loads,
         nodal_disps=np.zeros((0, 3), dtype=np.float64),
     )
+
+
+def write_feap_mesh(mesh: FEMesh, filepath: str | Path, title: str = "FEAP 2D Q4 Mesh") -> Path:
+    """Write a 2D Q4 FEMesh to FEAP .txt format compatible with parse_feap_mesh()."""
+    filepath = Path(filepath)
+    filepath.parent.mkdir(parents=True, exist_ok=True)
+    lines: List[str] = [
+        f"FEAP * * {title}",
+        f"  {mesh.nnodes}  {mesh.nele}  1  2  2  4",
+        "",
+        "COORdinates ALL",
+    ]
+    for i, (x, y) in enumerate(mesh.coords, start=1):
+        lines.append(f"  {i:6d}  0  {x:16.8E}  {y:16.8E}")
+    lines.extend(["", "ELEMents ALL"])
+    for e, nodes in enumerate(mesh.conn, start=1):
+        n1, n2, n3, n4 = (int(nodes[0]) + 1, int(nodes[1]) + 1, int(nodes[2]) + 1, int(nodes[3]) + 1)
+        lines.append(f"  {e:6d}  0  1  {n1:6d}  {n2:6d}  {n3:6d}  {n4:6d}")
+    lines.extend(["", "BOUNdary conditions"])
+    for i in range(mesh.nnodes):
+        bx = int(mesh.support_mask[i, 0])
+        by = int(mesh.support_mask[i, 1])
+        if bx or by:
+            lines.append(f"  {i + 1:6d}  0  {bx}  {by}")
+    if len(mesh.nodal_loads) > 0:
+        lines.extend(["", "FORCe conditions"])
+        for row in mesh.nodal_loads:
+            nid = int(row[0]) + 1
+            lines.append(f"  {nid:6d}  0  {row[1]:16.8E}  {row[2]:16.8E}")
+    lines.extend(["", "END", "STOP", ""])
+    filepath.write_text("\n".join(lines), encoding="utf-8")
+    return filepath

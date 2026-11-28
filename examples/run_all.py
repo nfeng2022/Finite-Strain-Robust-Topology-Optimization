@@ -1,49 +1,33 @@
-"""Run all three numerical examples (Deterministic and Robust) and generate ParaView + GIF outputs."""
+"""Batch runner for all three benchmark examples (Deterministic and Robust)."""
 
 from __future__ import annotations
 
-import argparse
 from pathlib import Path
+import subprocess
+import sys
 import time
 
-from examples.run_compression_block import run_compression_block
-from examples.run_clamped_beam import run_clamped_beam
-from examples.run_pinned_column import run_pinned_column
+EXAMPLES_DIR = Path(__file__).resolve().parent
+
+SCRIPTS = [
+    ("Example 1a: Compression Block — Deterministic", EXAMPLES_DIR / "compression_block" / "main_scripts" / "run_det.py"),
+    ("Example 1b: Compression Block — Robust",        EXAMPLES_DIR / "compression_block" / "main_scripts" / "run_robust.py"),
+    ("Example 2a: Clamped Beam — Deterministic",      EXAMPLES_DIR / "clamped_beam" / "main_scripts" / "run_det.py"),
+    ("Example 2b: Clamped Beam — Robust",             EXAMPLES_DIR / "clamped_beam" / "main_scripts" / "run_robust.py"),
+    ("Example 3a: Pinned Column — Deterministic",     EXAMPLES_DIR / "pinned_column" / "main_scripts" / "run_det.py"),
+    ("Example 3b: Pinned Column — Robust",            EXAMPLES_DIR / "pinned_column" / "main_scripts" / "run_robust.py"),
+]
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Run all 3 RTO benchmark examples")
-    parser.add_argument("--results-dir", type=str, default="results")
-    parser.add_argument("--anim-dir", type=str, default="docs/animations")
-    args = parser.parse_args()
-
     t0 = time.perf_counter()
+    for label, script in SCRIPTS:
+        print("=" * 72)
+        print(label)
+        print("=" * 72)
+        subprocess.run([sys.executable, str(script)], check=True)
     print("=" * 72)
-    print("Example 1/3: Compression Block (80x80)")
-    print("=" * 72)
-    run_compression_block(
-        mode="both", nelx=80, nely=80, max_loop=500, save_interval=5,
-        results_dir=Path(args.results_dir), anim_dir=Path(args.anim_dir),
-    )
-
-    print("=" * 72)
-    print("Example 2/3: Clamped Beam (120x40)")
-    print("=" * 72)
-    run_clamped_beam(
-        mode="both", nelx=120, nely=40, max_loop=550, save_interval=5,
-        results_dir=Path(args.results_dir), anim_dir=Path(args.anim_dir),
-    )
-
-    print("=" * 72)
-    print("Example 3/3: Pinned Column (60x180)")
-    print("=" * 72)
-    run_pinned_column(
-        mode="both", nelx=60, nely=180, max_loop=520, save_interval=5,
-        results_dir=Path(args.results_dir), anim_dir=Path(args.anim_dir),
-    )
-
-    print("=" * 72)
-    print(f"All 3 examples completed in {time.perf_counter() - t0:.1f}s")
+    print(f"All 3 examples (det + robust) completed in {time.perf_counter() - t0:.1f}s")
     print("=" * 72)
 
 

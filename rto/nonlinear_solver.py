@@ -211,8 +211,12 @@ def solve_nonlinear_fea(
                         incr = min(incr * incr_fac, max_incr)
                     incr = max(incr, min_incr)
                 else:
-                    # Trigger c-update quickly if adaptive LEI is active and step is already small
-                    eff_min = max(min_incr, 0.05) if mat.interp_flag else min_incr
+                    # Trigger c-update quickly while c is moderate; allow fine load steps near c_max
+                    eff_min = (
+                        min_incr
+                        if (not mat.interp_flag or c_vec[0] >= 1.0)
+                        else max(min_incr, 0.05)
+                    )
                     if incr > eff_min * (1.0 + 1e-9):
                         incr = max(0.5 * incr, eff_min)
                         if solver_cfg.verbose:
