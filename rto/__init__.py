@@ -18,7 +18,9 @@ from .config import (
     OptimizationConfig,
     ProblemConfig,
 )
+from .logger import OptimizationLogger
 from .mesh import FEMesh, parse_feap_mesh, build_rect_mesh, write_feap_mesh
+from .nonlinear_solver import FEASolution, LoadStepRecord, NRIterRecord
 from .optimizer import TopologyOptimizer, OptimizationResult
 from .visualization import generate_optimization_gif, generate_comparison_gif
 
@@ -36,6 +38,10 @@ __all__ = [
     "parse_feap_mesh",
     "build_rect_mesh",
     "write_feap_mesh",
+    "FEASolution",
+    "LoadStepRecord",
+    "NRIterRecord",
+    "OptimizationLogger",
     "TopologyOptimizer",
     "OptimizationResult",
     "generate_optimization_gif",

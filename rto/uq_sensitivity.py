@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import time
+from typing import Callable, Optional
 import numpy as np
 
 from .config import MaterialConfig, NonlinearSolverConfig, UQConfig
@@ -33,6 +35,8 @@ class EvaluationResult:
     fea: FEASolution
     df_dxi: np.ndarray | None = None
     d2f_dxi2: np.ndarray | None = None
+    fea_time: float = 0.0
+    uq_adj_time: float = 0.0
 
 
 def evaluate_deterministic(
@@ -44,11 +48,18 @@ def evaluate_deterministic(
     pE: float,
     pEL: float,
     c_start: float | None = None,
+    log_fn: Optional[Callable[[str], None]] = None,
 ) -> EvaluationResult:
     """Evaluate deterministic end-compliance and its analytical adjoint sensitivity."""
     E0_vec = np.full(mesh.nele, mat.E, dtype=np.float64)
-    fea = solve_nonlinear_fea(mesh, elem, xPhys, E0_vec, mat, solver_cfg, pE, pEL, c_start=c_start)
+    t_fea0 = time.perf_counter()
+    fea = solve_nonlinear_fea(
+        mesh, elem, xPhys, E0_vec, mat, solver_cfg, pE, pEL,
+        c_start=c_start, log_fn=log_fn,
+    )
+    fea_time = time.perf_counter() - t_fea0
 
+    t_adj0 = time.perf_counter()
     f0 = float(np.dot(fea.F_ext, fea.u))
 
     # Adjoint equation: K_T^T lambda = -F_ext (K_T is symmetric)
@@ -74,6 +85,7 @@ def evaluate_deterministic(
         fea.eleP,
         fea.eleA,
     )
+    adj_time = time.perf_counter() - t_adj0
 
     return EvaluationResult(
         objective=f0,
@@ -82,6 +94,8 @@ def evaluate_deterministic(
         std_f=0.0,
         f0_nominal=f0,
         fea=fea,
+        fea_time=fea_time,
+        uq_adj_time=adj_time,
     )
 
 
@@ -99,6 +113,7 @@ def evaluate_robust(
     pE: float,
     pEL: float,
     c_start: float | None = None,
+    log_fn: Optional[Callable[[str], None]] = None,
 ) -> EvaluationResult:
     """Evaluate robust objective E[f] + alpha*Std[f] via 2nd-order stochastic perturbation
     and compute exact analytical sensitivities via the coupled adjoint system (Sections 5 & 6).
@@ -109,9 +124,13 @@ def evaluate_robust(
     n_pairs = (m * (m + 1)) // 2
 
     # 1. Solve nominal nonlinear FEA at xi = 0
+    t_fea0 = time.perf_counter()
     fea = solve_nonlinear_fea(
-        mesh, elem, xPhys, uq_data.E0, mat, solver_cfg, pE, pEL, c_start=c_start
+        mesh, elem, xPhys, uq_data.E0, mat, solver_cfg, pE, pEL,
+        c_start=c_start, log_fn=log_fn,
     )
+    fea_time = time.perf_counter() - t_fea0
+    t_uq0 = time.perf_counter()
     u0 = fea.u
     F_ext = fea.F_ext
     Kff_lu = fea.Kff_lu
@@ -372,6 +391,7 @@ def evaluate_robust(
     )
 
     df0_dxPhys = dRkl_dxf_mukl + dRk_dxf_lambdak + dR0_dxf_lambda0
+    uq_adj_time = time.perf_counter() - t_uq0
 
     return EvaluationResult(
         objective=obj,
@@ -382,4 +402,6 @@ def evaluate_robust(
         fea=fea,
         df_dxi=df_dxi,
         d2f_dxi2=d2f_dxi2,
+        fea_time=fea_time,
+        uq_adj_time=uq_adj_time,
     )

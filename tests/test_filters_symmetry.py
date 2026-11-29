@@ -6,7 +6,15 @@ import h5py
 import numpy as np
 import pytest
 
-from rto.config import ProblemConfig, OptimizationConfig, MaterialConfig, NonlinearSolverConfig
+from rto.config import (
+    ProblemConfig,
+    OptimizationConfig,
+    MaterialConfig,
+    NonlinearSolverConfig,
+    UQConfig,
+    LoadUQConfig,
+    MaterialUQConfig,
+)
 from rto.filters import SymmetryOperator, build_density_filter
 from rto.mesh import build_rect_mesh, parse_feap_mesh
 from rto.mma import mmasub
@@ -77,6 +85,7 @@ def test_end_to_end_mini_optimization_and_h5_xdmf(tmp_path):
     res = opt.run(output_prefix=out_prefix, print_every=1)
 
     assert res.h5_path.exists() and res.xmf_path.exists()
+    assert res.log_path is not None and res.log_path.exists()
     # Validate XML structure of XDMF
     tree = ET.parse(res.xmf_path)
     root = tree.getroot()
@@ -91,3 +100,54 @@ def test_end_to_end_mini_optimization_and_h5_xdmf(tmp_path):
         assert len(f["history/objective"]) == 3
         assert f["steps/iter_0003/density"].shape == (mesh.nele,)
         assert f["steps/iter_0003/displacement"].shape == (mesh.nnodes, 3)
+
+    # Validate live convergence log contents
+    log_text = res.log_path.read_text(encoding="utf-8")
+    assert "FINITE-STRAIN ROBUST TOPOLOGY OPTIMIZATION (RTO) — RUN LOG" in log_text
+    assert "OPTIMIZATION ITERATION    1 /    3" in log_text
+    assert "OPTIMIZATION ITERATION    3 /    3" in log_text
+    assert "Energy Norm |du.R|" in log_text
+    assert "Force Norm ||R||_2" in log_text
+    assert "CONVERGED" in log_text
+    assert "Step #" in log_text and "Load Ratio" in log_text
+    assert "OPT | It.:    3 |" in log_text
+    assert "f1(Vol).:" in log_text and "tolx_inf.:" in log_text and "tolx_2.:" in log_text
+    assert "OPTIMIZATION COMPLETED" in log_text
+
+
+def test_robust_convergence_log_output(tmp_path):
+    """Verify robust optimization writes live FEM quadratic convergence & UQ stats to .log."""
+    nelx, nely = 8, 8
+    Lx, Ly = 30.0, 30.0
+    bottom_nodes = np.arange(nelx + 1, dtype=np.int32)
+    top_nodes = nely * (nelx + 1) + np.arange(nelx + 1, dtype=np.int32)
+    fy = -0.10
+    loads = np.column_stack([top_nodes, np.zeros(len(top_nodes)), np.full(len(top_nodes), fy)])
+    mesh = build_rect_mesh(Lx, Ly, nelx, nely, bottom_nodes, bottom_nodes, loads)
+
+    cfg = ProblemConfig(
+        name="mini_robust_log",
+        material=MaterialConfig(E=0.85, nu=0.4, p_simp=3.0, p_simpL=6.0),
+        uq=UQConfig(
+            enabled=True,
+            alpha=1.0,
+            loading=LoadUQConfig(enabled=True, mu=(0.0, fy), std=(0.005, 0.005)),
+            material=MaterialUQConfig(enabled=True, lc=(15.0, np.inf), field_mean=0.85, field_var=0.04),
+        ),
+        solver=NonlinearSolverConfig(ini_incr=0.5, max_incr=0.5),
+        opt=OptimizationConfig(
+            volfrac=0.5, filter_radius=4.5, max_loop=2, save_interval=1,
+            symmetry_enabled=True, symmetry_type=21,
+        ),
+    )
+    out_prefix = tmp_path / "mini_robust"
+    res = TopologyOptimizer(mesh, cfg).run(output_prefix=out_prefix, print_every=1)
+
+    assert res.log_path == out_prefix.with_suffix(".log")
+    assert res.log_path.exists()
+    text = res.log_path.read_text(encoding="utf-8")
+    assert "Mode            : ROBUST" in text
+    assert "[Uncertainty Quantification (2nd-Order Perturbation)]" in text
+    assert "E[f0]:" in text and "Std[f0]:" in text
+    assert "FEM Converged:" in text
+    assert "OPTIMIZATION COMPLETED" in text

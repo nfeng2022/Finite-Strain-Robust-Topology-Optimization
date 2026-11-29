@@ -155,6 +155,7 @@ Finite-Strain-Robust-Topology-Optimization/
 │   ├── filters.py            # Sparse conic density filter, Heaviside projection, symmetry operators
 │   ├── mma.py                # Method of Moving Asymptotes (Svanberg mmasub / subsolv)
 │   ├── io_xdmf.py            # HDF5 (.h5) analysis archiver and ParaView XDMF 2.0 (.xmf) writer
+│   ├── logger.py             # Real-time FEM quadratic convergence & optimization statistics logger (.log)
 │   ├── optimizer.py          # Main TopologyOptimizer loop with continuation and checkpoint streaming
 │   └── visualization.py      # Animated GIF & side-by-side comparison generator from HDF5 archives
 ├── examples/
@@ -219,7 +220,41 @@ python examples/run_all.py
 Each run writes:
 - `examples/<example>/results/<det|robust>/<case_name>.h5` — complete analysis archive (mesh, config JSON, KL eigenmodes/eigenvalues, full iteration convergence history, and per-snapshot element/nodal fields).
 - `examples/<example>/results/<det|robust>/<case_name>.xmf` — ParaView XDMF 2.0 temporal collection referencing `<case_name>.h5`.
+- `examples/<example>/results/<det|robust>/<case_name>.log` — real-time line-buffered convergence log recording every nonlinear FEM load step, Newton-Raphson iteration norms (energy norm $|\Delta \mathbf{u}^\top \mathbf{R}|$, residual force norm $\|\mathbf{R}\|_2$, displacement increment $\|\Delta \mathbf{u}\|_2$), adaptive step cutbacks / LEI `c`-updates, and MATLAB-style optimization statistics (`It.`, `f0`, `E[f0]`, `Std[f0]`, `f1(Vol)`, `tolf`, `tolx_inf`, `tolx_2`, and stage timings).
 - `docs/animations/<case_name>.gif` — animated topology evolution with live objective and volume-fraction curves (plus side-by-side comparison GIF once both modes exist).
+
+#### Monitoring Live FEM & Optimization Convergence (`.log`)
+
+Because the `.log` file is flushed immediately after every load step and optimization iteration, you can monitor a running simulation live in another terminal:
+
+```bash
+tail -f examples/compression_block/results/robust/compression_block_robust.log
+```
+
+Sample excerpt showing Newton-Raphson quadratic convergence and per-iteration optimization statistics:
+
+```text
+========================================================================================
+OPTIMIZATION ITERATION    2 /  820  [pE = 1.00 | pL = 4.00 | beta = 1.00]
+========================================================================================
+  [FEM Step   1 | Load Ratio = 0.25000 | dLambda = 0.25000 | c = 0.100]
+    NR Iter    Energy Norm |du.R|    Force Norm ||R||_2    Disp Incr ||du||_2
+          1          1.981034E-02          7.446519E-02          2.845120E+01
+          2          1.849210E-05          2.118042E-03          7.419302E-01
+          3          4.210845E-11          3.081944E-06          1.053918E-03
+          4          2.774190E-22          7.429101E-12          2.391048E-09
+    --> CONVERGED in 4 NR iters (Final Tol = 2.7742E-22)
+--------------------------------------------------------------------------------
+  Step #   Load Ratio    dLambda   NR Iters       Final Tol  Status
+--------------------------------------------------------------------------------
+       1      0.25000    0.25000          4      2.7742E-22  CONVERGED
+       2      0.62500    0.37500          4      8.1403E-20  CONVERGED
+       3      1.00000    0.37500          4      1.0927E-19  CONVERGED
+--------------------------------------------------------------------------------
+  FEM Converged: 3 load steps | 12 total NR iters | c = 0.100 (c_upd = 0) | FEA time = 0.284s
+  OPT | It.:    2 | f0.:      37.9851 (E[f0]:     33.1204, Std[f0]:     4.8647, nom:     32.8910) | f1(Vol).: 0.49982 | tolf.: 7.823e-03 | tolx_inf.: 6.351e-02 | tolx_2.: 1.421e+00
+      | pE: 1.00 | pL: 4.00 | beta: 1.00 | c: 0.100 (c_upd: 0) | Time: 1.042s (FEA: 0.284s, UQ+Adj: 0.721s)
+```
 
 ---
 

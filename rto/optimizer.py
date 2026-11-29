@@ -12,6 +12,7 @@ from .config import ProblemConfig
 from .element import build_element_data
 from .filters import SymmetryOperator, build_density_filter, heaviside_project
 from .io_xdmf import HDF5XDMFWriter
+from .logger import OptimizationLogger
 from .mesh import FEMesh
 from .mma import mmasub
 from .random_field import UQData, prepare_uq_data
@@ -30,6 +31,7 @@ class OptimizationResult:
     h5_path: Optional[Path]
     xmf_path: Optional[Path]
     elapsed_seconds: float
+    log_path: Optional[Path] = None
 
 
 def _build_continuation_schedule(
@@ -126,6 +128,9 @@ class TopologyOptimizer:
         self,
         output_prefix: Optional[str | Path] = None,
         print_every: int = 1,
+        write_log: bool = True,
+        log_path: Optional[str | Path] = None,
+        log_fea_every: int = 1,
     ) -> OptimizationResult:
         t0 = time.perf_counter()
         cfg = self.config
@@ -172,13 +177,24 @@ class TopologyOptimizer:
         low = xmin.copy()
         upp = xmax.copy()
 
-        # Volume constraint sensitivity w.r.t. x_phys (evaluated at mean eta=0.5, Eq. 23)
+        # Volume constraint sensitivity w.r.t. x_phys
         dv = np.full(nele, 1.0 / (nele * opt.volfrac), dtype=np.float64)
 
         # HDF5 / XDMF writer
         writer: Optional[HDF5XDMFWriter] = None
         if output_prefix is not None:
             writer = HDF5XDMFWriter(output_prefix, self.mesh, cfg, self.uq_data)
+
+        # Live FEM + optimization convergence log file (.log)
+        resolved_log_path: Optional[Path] = None
+        if write_log:
+            if log_path is not None:
+                resolved_log_path = Path(log_path)
+            elif output_prefix is not None:
+                resolved_log_path = Path(output_prefix).with_suffix(".log")
+        logger: Optional[OptimizationLogger] = (
+            OptimizationLogger(resolved_log_path) if resolved_log_path is not None else None
+        )
 
         if is_robust:
             print(
@@ -189,6 +205,15 @@ class TopologyOptimizer:
         else:
             print(
                 f"[{cfg.name}] Deterministic TO | nele={nele} ({self.mesh.nelx}x{self.mesh.nely})"
+            )
+        if logger is not None:
+            print(f"[{cfg.name}] Writing live FEM & optimization log to: {logger.path}")
+            logger.write_header(
+                self.mesh,
+                cfg,
+                self.uq_data,
+                solid_count=int(np.sum(self.solid_mask)),
+                output_prefix=output_prefix,
             )
 
         # History storage
@@ -207,32 +232,6 @@ class TopologyOptimizer:
             "change_f": [],
             "iter_time": [],
         }
-
-        # Evaluate initial design (iteration 1)
-        t_it = time.perf_counter()
-        proj_active_init = bool(opt.projection_enabled)
-        beta_init = float(beta_sched[0]) if proj_active_init else 0.0
-        x_filt, x_phys, drho_dfilt, x_vol, dvol_dfilt = self._apply_filter_and_projection(
-            x, proj_active_init, beta_init
-        )
-        pE = float(pE_sched[0])
-        pEL = float(pL_sched[0])
-
-        if is_robust:
-            ev = evaluate_robust(
-                x_phys, x_filt, beta_init, proj_active_init,
-                self.mesh, self.elem, mat, cfg.uq, self.uq_data, cfg.solver, pE, pEL,
-            )
-        else:
-            ev = evaluate_deterministic(
-                x_phys, self.mesh, self.elem, mat, cfg.solver, pE, pEL
-            )
-
-        f0 = ev.objective
-        df0_phys = ev.df0_dxPhys
-        f0_scale = 1.0 / max(abs(f0), 1e-12)
-        vol_cur = float(np.mean(x_vol))
-        dt_it = time.perf_counter() - t_it
 
         def record(it_num, ev_res, x_d, x_f, x_p, x_v, pE_v, pEL_v, beta_v, ch_x, ch_f, dt_v):
             hist["iteration"].append(float(it_num))
@@ -258,163 +257,254 @@ class TopologyOptimizer:
                     ev_res.fea.eleEnergy, ev_res.fea.eleP, ev_res.df0_dxPhys,
                 )
 
-        record(1, ev, x, x_filt, x_phys, x_vol, pE, pEL, beta_init, 1.0, 1.0, dt_it)
-        if print_every > 0:
-            print(
-                f"  It:{1:4d} | f0:{f0:11.4f} (E:{ev.mean_f:9.4f}, S:{ev.std_f:8.4f}) | "
-                f"vol:{vol_cur:.4f} | pE:{pE:.1f} beta:{beta_init:.1f} | "
-                f"c_upd:{ev.fea.num_c_updates} | {dt_it:.2f}s"
-            )
-
-        change_x = 1.0
-        change_f = 1.0
-        f0_scaled_prev = f0_scale * f0
-        c_prev_used = float(ev.fea.c_vec[0])
-
-        for loop in range(2, max_loop + 1):
-            if change_f <= opt.tol_f and change_x <= opt.tol_x:
-                break
+        stop_reason = f"Reached max_loop ({max_loop})"
+        try:
+            # Evaluate initial design (iteration 1)
             t_it = time.perf_counter()
-
-            # Chain rule for current sensitivities w.r.t. design variable x
-            f0_scaled = f0_scale * f0
-            df0 = f0_scale * df0_phys.copy()
-            fi = np.array([float(np.sum(x_vol)) / (nele * opt.volfrac) - 1.0], dtype=np.float64)
-            dfi = dv.copy()
-
-            # Projection chain rule
-            df0 = df0 * drho_dfilt
-            dfi = dfi * dvol_dfilt
-
-            # Density filter chain rule
-            if self.H is not None:
-                df0 = self.H.T @ df0
-                dfi = self.H.T @ dfi
-
-            if np.any(self.solid_mask):
-                df0[self.solid_mask] = 0.0
-                dfi[self.solid_mask] = 0.0
-
-            # MMA update (pass only active design variables to avoid xmin==xmax==1 division by zero)
-            if self.symm is not None:
-                x_s = self.symm.forward_vars(x)
-                xmin_s = self.symm.forward_vars(xmin)
-                xmax_s = self.symm.forward_vars(xmax)
-                xold1_s = self.symm.forward_vars(xold1)
-                xold2_s = self.symm.forward_vars(xold2)
-                low_s = self.symm.forward_vars(low)
-                upp_s = self.symm.forward_vars(upp)
-                df0_s = self.symm.forward_grads(df0)
-                dfi_s = self.symm.forward_grads(dfi)
-
-                active_s = (xmax_s - xmin_s) > 1e-12
-                xmma_s = x_s.copy()
-                if np.any(active_s):
-                    x_upd, l_upd, u_upd = mmasub(
-                        1, int(np.sum(active_s)), loop,
-                        x_s[active_s], xmin_s[active_s], xmax_s[active_s],
-                        xold1_s[active_s], xold2_s[active_s],
-                        f0_scaled, df0_s[active_s], fi, dfi_s[active_s][None, :],
-                        low_s[active_s], upp_s[active_s],
-                        c=np.array([opt.mma_c]), move=opt.mma_move,
-                    )
-                    xmma_s[active_s] = x_upd
-                    low_s[active_s] = l_upd
-                    upp_s[active_s] = u_upd
-
-                xmma = self.symm.backward_vars(xmma_s)
-                low = self.symm.backward_vars(low_s)
-                upp = self.symm.backward_vars(upp_s)
-            else:
-                active = self.design_mask
-                xmma = x.copy()
-                if np.any(active):
-                    x_upd, l_upd, u_upd = mmasub(
-                        1, int(np.sum(active)), loop,
-                        x[active], xmin[active], xmax[active],
-                        xold1[active], xold2[active],
-                        f0_scaled, df0[active], fi, dfi[active][None, :],
-                        low[active], upp[active],
-                        c=np.array([opt.mma_c]), move=opt.mma_move,
-                    )
-                    xmma[active] = x_upd
-                    low[active] = l_upd
-                    upp[active] = u_upd
-
-            if np.any(self.solid_mask):
-                xmma[self.solid_mask] = 1.0
-
-            xold2 = xold1
-            xold1 = x
-            x = xmma
-
-            # Continuation & projection parameters for this iteration
-            pE = float(pE_sched[loop - 1])
-            pEL = float(pL_sched[loop - 1])
-            proj_active = bool(opt.projection_enabled)
-            beta_cur = float(beta_sched[loop - 1]) if proj_active else 0.0
-
+            proj_active_init = bool(opt.projection_enabled)
+            beta_init = float(beta_sched[0]) if proj_active_init else 0.0
             x_filt, x_phys, drho_dfilt, x_vol, dvol_dfilt = self._apply_filter_and_projection(
-                x, proj_active, beta_cur
+                x, proj_active_init, beta_init
             )
+            pE = float(pE_sched[0])
+            pEL = float(pL_sched[0])
 
-            # Evaluate new design (pull back c towards c0 by 0.10 per iter for fast snap-through transitions)
-            c_try = max(mat.c0, c_prev_used - 0.10) if mat.interp_flag else mat.c0
+            log_fea_1 = (logger is not None) and (log_fea_every > 0)
+            if logger is not None:
+                logger.write_iteration_banner(1, max_loop, pE, pEL, beta_init)
+
             if is_robust:
                 ev = evaluate_robust(
-                    x_phys, x_filt, beta_cur, proj_active,
+                    x_phys, x_filt, beta_init, proj_active_init,
                     self.mesh, self.elem, mat, cfg.uq, self.uq_data, cfg.solver, pE, pEL,
-                    c_start=c_try,
+                    log_fn=(logger.write_line if log_fea_1 else None),
                 )
             else:
                 ev = evaluate_deterministic(
                     x_phys, self.mesh, self.elem, mat, cfg.solver, pE, pEL,
-                    c_start=c_try,
+                    log_fn=(logger.write_line if log_fea_1 else None),
                 )
-            c_prev_used = float(ev.fea.c_vec[0])
 
             f0 = ev.objective
             df0_phys = ev.df0_dxPhys
-            change_x = float(np.max(np.abs(x - xold1)))
-            change_f = float(abs(f0_scale * f0 - f0_scaled_prev))
-            f0_scaled_prev = f0_scale * f0
+            f0_scale = 1.0 / max(abs(f0), 1e-12)
+            vol_cur = float(np.mean(x_vol))
             dt_it = time.perf_counter() - t_it
 
-            record(loop, ev, x, x_filt, x_phys, x_vol, pE, pEL, beta_cur, change_x, change_f, dt_it)
-
-            if print_every > 0 and (loop % print_every == 0 or loop == max_loop):
+            record(1, ev, x, x_filt, x_phys, x_vol, pE, pEL, beta_init, 1.0, 1.0, dt_it)
+            if logger is not None:
+                if log_fea_1:
+                    logger.write_fea_summary(ev.fea)
+                logger.write_opt_stats(
+                    1, ev, vol_cur, pE, pEL, beta_init, 1.0, 1.0, 1.0, dt_it, is_robust
+                )
+            if print_every > 0:
                 print(
-                    f"  It:{loop:4d} | f0:{f0:11.4f} (E:{ev.mean_f:9.4f}, S:{ev.std_f:8.4f}) | "
-                    f"vol:{float(np.mean(x_vol)):.4f} | pE:{pE:.1f} beta:{beta_cur:.1f} | "
-                    f"dx:{change_x:.2e} | c_upd:{ev.fea.num_c_updates} | {dt_it:.2f}s"
+                    f"  It:{1:4d} | f0:{f0:11.4f} (E:{ev.mean_f:9.4f}, S:{ev.std_f:8.4f}) | "
+                    f"vol:{vol_cur:.4f} | pE:{pE:.1f} beta:{beta_init:.1f} | "
+                    f"c_upd:{ev.fea.num_c_updates} | {dt_it:.2f}s"
                 )
 
-        # Ensure final snapshot is always written
-        hist_np = {k: np.asarray(v, dtype=np.float64) for k, v in hist.items()}
-        h5_path = None
-        xmf_path = None
-        if writer is not None:
-            final_it = int(hist["iteration"][-1])
-            if final_it not in writer.snapshot_iters:
-                writer.write_snapshot(
-                    final_it, x, x_filt, x_phys, ev.fea.u,
-                    ev.fea.eleEnergy, ev.fea.eleP, ev.df0_dxPhys,
+            change_x = 1.0
+            change_f = 1.0
+            f0_scaled_prev = f0_scale * f0
+            c_prev_used = float(ev.fea.c_vec[0])
+
+            for loop in range(2, max_loop + 1):
+                if change_f <= opt.tol_f and change_x <= opt.tol_x:
+                    stop_reason = (
+                        f"Converged (tolf={change_f:.3e} <= {opt.tol_f:.2e}, "
+                        f"tolx_inf={change_x:.3e} <= {opt.tol_x:.2e})"
+                    )
+                    break
+                t_it = time.perf_counter()
+
+                # Chain rule for current sensitivities w.r.t. design variable x
+                f0_scaled = f0_scale * f0
+                df0 = f0_scale * df0_phys.copy()
+                fi = np.array([float(np.sum(x_vol)) / (nele * opt.volfrac) - 1.0], dtype=np.float64)
+                dfi = dv.copy()
+
+                # Projection chain rule
+                df0 = df0 * drho_dfilt
+                dfi = dfi * dvol_dfilt
+
+                # Density filter chain rule
+                if self.H is not None:
+                    df0 = self.H.T @ df0
+                    dfi = self.H.T @ dfi
+
+                if np.any(self.solid_mask):
+                    df0[self.solid_mask] = 0.0
+                    dfi[self.solid_mask] = 0.0
+
+                # MMA update (pass only active design variables to avoid xmin==xmax==1 division by zero)
+                if self.symm is not None:
+                    x_s = self.symm.forward_vars(x)
+                    xmin_s = self.symm.forward_vars(xmin)
+                    xmax_s = self.symm.forward_vars(xmax)
+                    xold1_s = self.symm.forward_vars(xold1)
+                    xold2_s = self.symm.forward_vars(xold2)
+                    low_s = self.symm.forward_vars(low)
+                    upp_s = self.symm.forward_vars(upp)
+                    df0_s = self.symm.forward_grads(df0)
+                    dfi_s = self.symm.forward_grads(dfi)
+
+                    active_s = (xmax_s - xmin_s) > 1e-12
+                    xmma_s = x_s.copy()
+                    if np.any(active_s):
+                        x_upd, l_upd, u_upd = mmasub(
+                            1, int(np.sum(active_s)), loop,
+                            x_s[active_s], xmin_s[active_s], xmax_s[active_s],
+                            xold1_s[active_s], xold2_s[active_s],
+                            f0_scaled, df0_s[active_s], fi, dfi_s[active_s][None, :],
+                            low_s[active_s], upp_s[active_s],
+                            c=np.array([opt.mma_c]), move=opt.mma_move,
+                        )
+                        xmma_s[active_s] = x_upd
+                        low_s[active_s] = l_upd
+                        upp_s[active_s] = u_upd
+
+                    xmma = self.symm.backward_vars(xmma_s)
+                    low = self.symm.backward_vars(low_s)
+                    upp = self.symm.backward_vars(upp_s)
+                else:
+                    active = self.design_mask
+                    xmma = x.copy()
+                    if np.any(active):
+                        x_upd, l_upd, u_upd = mmasub(
+                            1, int(np.sum(active)), loop,
+                            x[active], xmin[active], xmax[active],
+                            xold1[active], xold2[active],
+                            f0_scaled, df0[active], fi, dfi[active][None, :],
+                            low[active], upp[active],
+                            c=np.array([opt.mma_c]), move=opt.mma_move,
+                        )
+                        xmma[active] = x_upd
+                        low[active] = l_upd
+                        upp[active] = u_upd
+
+                if np.any(self.solid_mask):
+                    xmma[self.solid_mask] = 1.0
+
+                xold2 = xold1
+                xold1 = x
+                x = xmma
+
+                # Continuation & projection parameters for this iteration
+                pE = float(pE_sched[loop - 1])
+                pEL = float(pL_sched[loop - 1])
+                proj_active = bool(opt.projection_enabled)
+                beta_cur = float(beta_sched[loop - 1]) if proj_active else 0.0
+
+                x_filt, x_phys, drho_dfilt, x_vol, dvol_dfilt = self._apply_filter_and_projection(
+                    x, proj_active, beta_cur
                 )
-            writer.write_history(hist_np)
-            h5_path = writer.h5_path
-            xmf_path = writer.xmf_path
-            writer.close()
 
-        elapsed = time.perf_counter() - t0
-        print(f"[{cfg.name}] Finished in {elapsed:.1f}s | Final f0 = {f0:.4f} | Vol = {np.mean(x_vol):.4f}")
+                log_fea = (
+                    (logger is not None)
+                    and (log_fea_every > 0)
+                    and (loop == max_loop or loop % log_fea_every == 0)
+                )
+                if logger is not None:
+                    logger.write_iteration_banner(loop, max_loop, pE, pEL, beta_cur)
 
-        return OptimizationResult(
-            x_design=x,
-            x_filtered=x_filt,
-            x_phys=x_phys,
-            u_final=ev.fea.u,
-            history=hist_np,
-            h5_path=h5_path,
-            xmf_path=xmf_path,
-            elapsed_seconds=elapsed,
-        )
+                # Evaluate new design (pull back c towards c0 by 0.10 per iter for fast snap-through transitions)
+                c_try = max(mat.c0, c_prev_used - 0.10) if mat.interp_flag else mat.c0
+                if is_robust:
+                    ev = evaluate_robust(
+                        x_phys, x_filt, beta_cur, proj_active,
+                        self.mesh, self.elem, mat, cfg.uq, self.uq_data, cfg.solver, pE, pEL,
+                        c_start=c_try,
+                        log_fn=(logger.write_line if log_fea else None),
+                    )
+                else:
+                    ev = evaluate_deterministic(
+                        x_phys, self.mesh, self.elem, mat, cfg.solver, pE, pEL,
+                        c_start=c_try,
+                        log_fn=(logger.write_line if log_fea else None),
+                    )
+                c_prev_used = float(ev.fea.c_vec[0])
+
+                f0 = ev.objective
+                df0_phys = ev.df0_dxPhys
+                dx_vec = x - xold1
+                change_x = float(np.max(np.abs(dx_vec)))
+                change_x2 = float(np.linalg.norm(dx_vec))
+                change_f = float(abs(f0_scale * f0 - f0_scaled_prev))
+                f0_scaled_prev = f0_scale * f0
+                vol_cur = float(np.mean(x_vol))
+                dt_it = time.perf_counter() - t_it
+
+                record(loop, ev, x, x_filt, x_phys, x_vol, pE, pEL, beta_cur, change_x, change_f, dt_it)
+
+                if logger is not None:
+                    if log_fea:
+                        logger.write_fea_summary(ev.fea)
+                    logger.write_opt_stats(
+                        loop, ev, vol_cur, pE, pEL, beta_cur,
+                        change_f, change_x, change_x2, dt_it, is_robust,
+                    )
+
+                if print_every > 0 and (loop % print_every == 0 or loop == max_loop):
+                    print(
+                        f"  It:{loop:4d} | f0:{f0:11.4f} (E:{ev.mean_f:9.4f}, S:{ev.std_f:8.4f}) | "
+                        f"vol:{vol_cur:.4f} | pE:{pE:.1f} beta:{beta_cur:.1f} | "
+                        f"dx:{change_x:.2e} | c_upd:{ev.fea.num_c_updates} | {dt_it:.2f}s"
+                    )
+
+            # Ensure final snapshot is always written
+            hist_np = {k: np.asarray(v, dtype=np.float64) for k, v in hist.items()}
+            h5_path = None
+            xmf_path = None
+            if writer is not None:
+                final_it = int(hist["iteration"][-1])
+                if final_it not in writer.snapshot_iters:
+                    writer.write_snapshot(
+                        final_it, x, x_filt, x_phys, ev.fea.u,
+                        ev.fea.eleEnergy, ev.fea.eleP, ev.df0_dxPhys,
+                    )
+                writer.write_history(hist_np)
+                h5_path = writer.h5_path
+                xmf_path = writer.xmf_path
+                writer.close()
+                writer = None
+
+            elapsed = time.perf_counter() - t0
+            final_vol = float(np.mean(x_vol))
+            if logger is not None:
+                logger.write_footer(
+                    total_iters=len(hist["iteration"]),
+                    stop_reason=stop_reason,
+                    ev=ev,
+                    vol=final_vol,
+                    elapsed=elapsed,
+                    is_robust=is_robust,
+                    h5_path=h5_path,
+                    xmf_path=xmf_path,
+                )
+            print(f"[{cfg.name}] Finished in {elapsed:.1f}s | Final f0 = {f0:.4f} | Vol = {final_vol:.4f}")
+
+            return OptimizationResult(
+                x_design=x,
+                x_filtered=x_filt,
+                x_phys=x_phys,
+                u_final=ev.fea.u,
+                history=hist_np,
+                h5_path=h5_path,
+                xmf_path=xmf_path,
+                elapsed_seconds=elapsed,
+                log_path=resolved_log_path,
+            )
+        except BaseException as exc:
+            if logger is not None:
+                logger.write_line("")
+                logger.write_line("=" * 88)
+                logger.write_line(f"RUN INTERRUPTED / FAILED: {type(exc).__name__}: {exc}")
+                logger.write_line("=" * 88)
+            raise
+        finally:
+            if writer is not None:
+                writer.close()
+            if logger is not None:
+                logger.close()
