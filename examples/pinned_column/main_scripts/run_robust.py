@@ -39,7 +39,7 @@ def main(
     )
     generate_optimization_gif(
         res.h5_path,
-        card.ANIM_DIR / f"{card.CASE_NAME}.gif",
+        card.ANIM_DIR / "pinned_column_rd2_robust.gif",
         title="Pinned Column — Robust TO (Material, RD-2)",
     )
 
@@ -48,7 +48,7 @@ def main(
         generate_comparison_gif(
             det_h5,
             res.h5_path,
-            card.ANIM_DIR / "pinned_column_comparison.gif",
+            card.ANIM_DIR / "pinned_column_rd2_comparison.gif",
             example_title="Pinned Column: Deterministic vs. Robust TO",
             rob_subtitle="Robust (Material, RD-2)",
         )

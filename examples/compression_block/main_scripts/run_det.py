@@ -40,7 +40,7 @@ def main(
     )
     generate_optimization_gif(
         res.h5_path,
-        card.ANIM_DIR / f"{card.CASE_NAME}.gif",
+        card.ANIM_DIR / "compression_block_det_fig1b.gif",
         title="Compression Block — Deterministic TO",
     )
 
@@ -49,9 +49,11 @@ def main(
         generate_comparison_gif(
             res.h5_path,
             rob_h5,
-            card.ANIM_DIR / "compression_block_comparison.gif",
-            example_title="Compression Block: Deterministic vs. Robust TO",
-            rob_subtitle="Robust (Load + Mat + Geo)",
+            card.ANIM_DIR / "compression_block_rd10_comparison.gif",
+            example_title="Compression Block: Deterministic (Fig. 1b) vs. Robust RD-10 (Fig. 20a)",
+            rob_subtitle="Robust RD-10 (Load + Mat + Geo)",
+            max_frames=50,
+            dpi=95,
         )
     return res
 

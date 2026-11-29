@@ -115,11 +115,11 @@ All three benchmark problems from Section 7 of the paper were run in both **dete
 
 | Example | Mesh (`nelx × nely`) | Mode (Paper Ref.) | Uncertainties ($m$) | Iterations | Final Objective $\mathcal{F}_0$ | Mean $\mathbb{E}[f_0]$ | Std $\mathrm{Std}[f_0]$ | Volume Frac. |
 | :--- | :---: | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| **Compression Block** | `80 × 80` | Deterministic (Fig. 1b) | — (`0`) | 820 | `38.88` | `38.88` | `0.00` | `0.5000` |
+| **Compression Block** | `80 × 80` | Deterministic (Fig. 1b) | — (`0`) | 820 | `38.90` | `38.90` | `0.00` | `0.5000` |
 | **Compression Block** | `80 × 80` | Robust `RD-10` (Fig. 20a) | Load + Mat + Geo (`20`) | 820 | `56.51` | `48.42` | `8.09` | `0.5000` |
 | **Clamped Beam** | `120 × 40` | Deterministic (Fig. 33b) | — (`0`) | 550 | `19,206.18` | `19,206.18` | `0.00` | `0.2000` |
 | **Clamped Beam** | `120 × 40` | Robust `RD-9` (Fig. A9c) | Load + Mat (`5`) | 820 | `24,547.05` | `20,875.70` | `3,671.34` | `0.2000` |
-| **Pinned Column** | `60 × 180` | Deterministic (Fig. 37b) | — (`0`) | 520 | `92,735.52` | `92,735.52` | `0.00` | `0.2500` |
+| **Pinned Column** | `60 × 180` | Deterministic (Fig. 37b) | — (`0`) | 520 | `90,611.93` | `90,611.93` | `0.00` | `0.2500` |
 | **Pinned Column** | `60 × 180` | Robust `RD-2` (Fig. 38b) | Material (`7`) | 820 | `127,012.98` | `110,832.40` | `16,180.58` | `0.2500` |
 
 ---
