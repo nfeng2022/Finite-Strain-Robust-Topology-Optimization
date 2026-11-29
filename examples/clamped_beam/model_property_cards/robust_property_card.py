@@ -30,6 +30,7 @@ MESH_DIR = EXAMPLE_DIR / "mesh"
 RESULTS_DIR = EXAMPLE_DIR / "results" / "robust"
 ANIM_DIR = EXAMPLE_DIR.parents[1] / "docs" / "animations"
 
+# Default 120x40 mesh (matching det_property_card.py); full 240x80 paper mesh also available in mesh/
 MESH_FILE = MESH_DIR / "clamped_beam_120x40.txt"
 CASE_NAME = "clamped_beam_robust"
 
@@ -96,20 +97,25 @@ OPT = OptimizationConfig(
     filter_enabled=True,
     filter_type="hat",
     continuation_enabled=True,
-    lp_conti=20,
+    lp_conti=13,
     pE_ini=1.0,
     del_pE=0.1,
     pL_ini=4.0,
     del_pL=0.1,
+    # Variance-stabilized continuation through the p=1.4->2.4 arch snap-through bifurcation,
+    # then 250 full iterations at exact Paper RD-7 target (alpha=0.0, sigma_P=6 N, l_cx=90 mm)
+    alpha_conti_init=1.0,
+    alpha_conti_switch_iter=400,
+    load_std_conti_scale=8.0 / 6.0,
     projection_enabled=True,
     eta=0.5,
     beta_ini=1.0,
     del_beta=0.1,
-    lp_proj=20,
+    lp_proj=13,
     beta_final=4.0,
     symmetry_enabled=True,
     symmetry_type=21,
-    max_loop=820,
+    max_loop=650,
     mma_move=0.25,
     mma_c=1000.0,
     save_interval=5,

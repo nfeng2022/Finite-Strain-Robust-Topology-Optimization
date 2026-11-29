@@ -73,21 +73,21 @@ All three benchmark problems from Section 7 of the paper were run in both **dete
 
 ### Example 2: Clamped Beam
 
-- **Domain**: $300 \times 100\text{ mm}$, thickness $100\text{ mm}$, $120 \times 40$ Q4 mesh, $E = 10\text{ MPa}$, $\nu = 0.4$, $V_f = 0.20$, top-center downward load $-810\text{ N}$ over a $10 \times 3.75\text{ mm}$ solid pad, vertical half-symmetry (`21`).
-- **Uncertainties (Robust, Paper Table 2 `RD-7`, Appendix D Fig. A9a)**: Combined loading ($\sigma_P / |P_y| = 6/90 = 6.67\%$, $\boldsymbol{\Sigma}_P = 36\mathbf{I}$) and material ($E \sim \mathrm{Lognormal}(10, 4)$, $l_c = (90, \infty)\text{ mm}$, 3 KL modes), $m = 5$ random variables, $\alpha = 0.0$ (expected compliance minimization $\mathcal{F}_0 = \mathbb{E}[f_0]$), 820 iterations.
-- **Observation**: Under large deformation, the deterministic design (Fig. 33b) transitions into a nonlinear tension-hanging V-truss with an open central A-frame. Incorporating combined load and material uncertainties under the Figure A9(a) `RD-7` setting ($\alpha = 0$) thickens the lower tension junction and adjusts the central A-frame and tension chord angles to minimize expected compliance under simultaneous load and modulus perturbations.
+- **Domain**: $300 \times 100\text{ mm}$, thickness $100\text{ mm}$, $120 \times 40$ Q4 mesh ($240 \times 80$ full paper mesh also included in `mesh/`), $E = 10\text{ MPa}$, $\nu = 0.4$, $V_f = 0.20$, top-center downward load $-810\text{ N}$ over a $10 \times 3.75\text{ mm}$ solid pad, vertical half-symmetry (`21`).
+- **Uncertainties (Robust, Paper Table 2 `RD-7`, Appendix D Fig. A9a)**: Combined loading ($\sigma_P / |P_y| = 6/90 = 6.67\%$, $\boldsymbol{\Sigma}_P = 36\mathbf{I}$) and material ($E \sim \mathrm{Lognormal}(10, 4)$, $l_c = (90, \infty)\text{ mm}$, 3 KL modes), $m = 5$ random variables, $\alpha = 0.0$ (expected compliance minimization $\mathcal{F}_0 = \mathbb{E}[f_0]$), 650 iterations (with variance-stabilized continuation through the early arch snap-through bifurcation followed by 250 full iterations at exact `RD-7` parameters).
+- **Observation**: Under large deformation, the deterministic design (Fig. 33b) transitions into a nonlinear tension-hanging V-truss with an open central A-frame. Incorporating combined load and material uncertainties under the Figure A9(a) `RD-7` setting ($\alpha = 0$) introduces a distinct **vertical central stiffening strut** splitting the inner A-frame triangle into two symmetric sub-triangles to resist lateral load perturbations and spatially varying modulus softening.
 
 #### Final Optimized Topologies (Deterministic vs. Robust `RD-7`)
 
-![Clamped Beam Final Topologies](docs/animations/clamped_beam_rd7_summary.png)
+![Clamped Beam Final Topologies](docs/animations/clamped_beam_rd7_figA9a_summary.png)
 
 #### Side-by-Side Optimization Animation
 
-![Clamped Beam Comparison](docs/animations/clamped_beam_rd7_comparison.gif)
+![Clamped Beam Comparison](docs/animations/clamped_beam_rd7_figA9a_comparison.gif)
 
-| Deterministic Optimization Evolution (Fig. 33b) | Robust Optimization Evolution (`RD-7`: Load + Material, $\alpha = 0$) |
+| Deterministic Optimization Evolution (Fig. 33b) | Robust Optimization Evolution (`RD-7`: Load + Material, $\alpha = 0$, Fig. A9a) |
 | :---: | :---: |
-| ![Clamped Beam Det](docs/animations/clamped_beam_det_fig33b.gif) | ![Clamped Beam Robust](docs/animations/clamped_beam_rd7_robust.gif) |
+| ![Clamped Beam Det](docs/animations/clamped_beam_det_fig33b.gif) | ![Clamped Beam Robust](docs/animations/clamped_beam_rd7_figA9a_robust.gif) |
 
 ---
 
@@ -118,7 +118,7 @@ All three benchmark problems from Section 7 of the paper were run in both **dete
 | **Compression Block** | `80 × 80` | Deterministic (Fig. 1b) | — (`0`) | 820 | `38.90` | `38.90` | `0.00` | `0.5000` |
 | **Compression Block** | `160 × 160` | Robust `RD-10` (Fig. 20a) | Load + Mat + Geo (`20`) | 820 | `53.76` | `46.12` | `7.63` | `0.5000` |
 | **Clamped Beam** | `120 × 40` | Deterministic (Fig. 33b) | — (`0`) | 550 | `19,206.18` | `19,206.18` | `0.00` | `0.2000` |
-| **Clamped Beam** | `120 × 40` | Robust `RD-7` (Fig. A9a, $\alpha=0$) | Load + Mat (`5`) | 820 | `20,853.17` | `20,853.17` | `3,780.82` | `0.2000` |
+| **Clamped Beam** | `120 × 40` | Robust `RD-7` (Fig. A9a, $\alpha=0$) | Load + Mat (`5`) | 650 | `21,279.70` | `21,279.70` | `3,687.31` | `0.2000` |
 | **Pinned Column** | `60 × 180` | Deterministic (Fig. 37b) | — (`0`) | 520 | `90,611.93` | `90,611.93` | `0.00` | `0.2500` |
 | **Pinned Column** | `60 × 180` | Robust `RD-2` (Fig. 38b) | Material (`7`) | 820 | `127,012.98` | `110,832.40` | `16,180.58` | `0.2500` |
 
@@ -186,8 +186,8 @@ Finite-Strain-Robust-Topology-Optimization/
 │   ├── clamped_beam/         # Example 2: Clamped Beam (Section 7.2 & Appendix D)
 │   │   ├── main_scripts/           # run_det.py, run_robust.py
 │   │   ├── model_property_cards/   # det_property_card.py, robust_property_card.py
-│   │   ├── mesh/                   # clamped_beam_120x40.txt
-│   │   └── results/                # det/ & robust/ (.h5 and .xmf ParaView outputs)
+│   │   ├── mesh/                   # clamped_beam_120x40.txt, clamped_beam_240x80.txt
+│   │   └── results/                # det/ & robust/ (.h5, .xmf, .log outputs)
 │   └── pinned_column/        # Example 3: Pinned Column (Section 7.3 & Appendix E)
 │       ├── main_scripts/           # run_det.py, run_robust.py
 │       ├── model_property_cards/   # det_property_card.py, robust_property_card.py

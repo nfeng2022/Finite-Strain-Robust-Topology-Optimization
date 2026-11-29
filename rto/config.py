@@ -152,6 +152,10 @@ class OptimizationConfig:
     del_pE: float = 0.1
     pL_ini: float = 4.0
     del_pL: float = 0.1
+    # Optional UQ continuation stabilization for snap-through bifurcations (e.g., alpha=0 RD-7)
+    alpha_conti_init: Optional[float] = None
+    alpha_conti_switch_iter: int = 0
+    load_std_conti_scale: float = 1.0
     # Heaviside projection
     projection_enabled: bool = True
     eta: float = 0.5

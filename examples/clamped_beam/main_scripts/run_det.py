@@ -48,11 +48,11 @@ def main(
         generate_comparison_gif(
             res.h5_path,
             rob_h5,
-            card.ANIM_DIR / "clamped_beam_rd7_comparison.gif",
+            card.ANIM_DIR / "clamped_beam_rd7_figA9a_comparison.gif",
             example_title="Clamped Beam: Deterministic (Fig. 33b) vs. Robust RD-7 (Fig. A9a)",
-            rob_subtitle="Robust RD-7 (Load + Mat, α=0)",
-            max_frames=60,
-            dpi=100,
+            rob_subtitle="Robust RD-7 (Fig. A9a, α=0)",
+            max_frames=55,
+            dpi=95,
         )
     return res
 

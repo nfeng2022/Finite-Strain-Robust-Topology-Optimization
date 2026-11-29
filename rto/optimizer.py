@@ -262,6 +262,32 @@ class TopologyOptimizer:
                 )
 
         stop_reason = f"Reached max_loop ({max_loop})"
+        # Optional UQ continuation stabilization (for severe snap-through transitions when target alpha=0)
+        target_alpha = float(cfg.uq.alpha)
+        base_load_chol = self.uq_data.load_chol.copy()
+        base_g_ext1_load = self.uq_data.g_ext1[:, : self.uq_data.m1].copy() if self.uq_data.m1 > 0 else None
+        use_uq_conti = (
+            is_robust
+            and opt.alpha_conti_init is not None
+            and opt.alpha_conti_switch_iter > 0
+        )
+        uq_conti_active = False
+        if use_uq_conti:
+            cfg.uq.alpha = float(opt.alpha_conti_init)
+            if self.uq_data.m1 > 0 and abs(opt.load_std_conti_scale - 1.0) > 1e-12:
+                self.uq_data.load_chol = base_load_chol * float(opt.load_std_conti_scale)
+                self.uq_data.g_ext1[:, : self.uq_data.m1] = (
+                    base_g_ext1_load * float(opt.load_std_conti_scale)
+                )
+            uq_conti_active = True
+            if logger is not None:
+                logger.write_line(
+                    f"[UQ Continuation] Stabilizing early continuation (iters 1..{opt.alpha_conti_switch_iter}) "
+                    f"with alpha={cfg.uq.alpha:.2f}, load_std_scale={opt.load_std_conti_scale:.4f}; "
+                    f"switching to exact target alpha={target_alpha:.2f}, load_std_scale=1.0000 at iter "
+                    f"{opt.alpha_conti_switch_iter + 1}."
+                )
+
         try:
             # Evaluate initial design (iteration 1)
             t_it = time.perf_counter()
@@ -396,6 +422,20 @@ class TopologyOptimizer:
                 x = xmma
 
                 # Continuation & projection parameters for this iteration
+                if uq_conti_active and loop > opt.alpha_conti_switch_iter:
+                    cfg.uq.alpha = target_alpha
+                    if self.uq_data.m1 > 0:
+                        self.uq_data.load_chol = base_load_chol.copy()
+                        self.uq_data.g_ext1[:, : self.uq_data.m1] = base_g_ext1_load.copy()
+                    uq_conti_active = False
+                    msg = (
+                        f"  [UQ Continuation] Iter {loop}: switched to exact target UQ "
+                        f"(alpha={cfg.uq.alpha:.2f}, load_std_scale=1.0000)"
+                    )
+                    print(msg)
+                    if logger is not None:
+                        logger.write_line(msg)
+
                 pE = float(pE_sched[loop - 1])
                 pEL = float(pL_sched[loop - 1])
                 proj_active = bool(opt.projection_enabled)
@@ -508,6 +548,10 @@ class TopologyOptimizer:
                 logger.write_line("=" * 88)
             raise
         finally:
+            cfg.uq.alpha = target_alpha
+            if self.uq_data.m1 > 0:
+                self.uq_data.load_chol = base_load_chol.copy()
+                self.uq_data.g_ext1[:, : self.uq_data.m1] = base_g_ext1_load.copy()
             if writer is not None:
                 writer.close()
             if logger is not None:
