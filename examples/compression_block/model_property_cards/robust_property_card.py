@@ -34,8 +34,8 @@ MESH_DIR = EXAMPLE_DIR / "mesh"
 RESULTS_DIR = EXAMPLE_DIR / "results" / "robust"
 ANIM_DIR = EXAMPLE_DIR.parents[1] / "docs" / "animations"
 
-# Switch to "pressure_block_160x160.txt" for the full 160x160 paper resolution
-MESH_FILE = MESH_DIR / "pressure_block_80x80.txt"
+# Full 160x160 paper resolution (Section 7.1, Figure 20a); 80x80 mesh also available in mesh/
+MESH_FILE = MESH_DIR / "pressure_block_160x160.txt"
 CASE_NAME = "compression_block_robust"
 
 TOP_SOLID_HEIGHT = 3.75  # [mm]
@@ -92,7 +92,7 @@ GEOMETRIC_UQ = GeometricUQConfig(
 # =============================================================================
 SOLVER = NonlinearSolverConfig(
     scheme_type=2,
-    ini_incr=0.25,
+    ini_incr=0.50,
     min_incr=1e-3,
     max_incr=0.50,
     iter_d=5,
@@ -108,6 +108,7 @@ OPT = OptimizationConfig(
     filter_radius=9.0,
     filter_enabled=True,
     filter_type="hat",
+    filter_include_solid=True,
     continuation_enabled=True,
     lp_conti=20,
     pE_ini=1.0,

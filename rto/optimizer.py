@@ -71,7 +71,11 @@ class TopologyOptimizer:
 
         # Density filter matrix H
         if config.opt.filter_enabled and config.opt.filter_radius > 0.0:
-            active = np.flatnonzero(self.design_mask) if np.any(self.solid_mask) else None
+            active = (
+                None
+                if config.opt.filter_include_solid or not np.any(self.solid_mask)
+                else np.flatnonzero(self.design_mask)
+            )
             self.H = build_density_filter(
                 mesh.centroids,
                 config.opt.filter_radius,

@@ -144,6 +144,7 @@ class OptimizationConfig:
     filter_radius: float = 9.0
     filter_enabled: bool = True
     filter_type: str = "hat"
+    filter_include_solid: bool = False  # True matches MATLAB fixlayer=0 (solid layer included in H)
     # Continuation
     continuation_enabled: bool = True
     lp_conti: int = 20

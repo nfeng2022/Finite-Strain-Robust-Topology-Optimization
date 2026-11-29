@@ -39,8 +39,8 @@ def main(
     )
     generate_optimization_gif(
         res.h5_path,
-        card.ANIM_DIR / "clamped_beam_rd9_robust.gif",
-        title="Clamped Beam — Robust TO (Load + Material)",
+        card.ANIM_DIR / "clamped_beam_rd7_robust.gif",
+        title="Clamped Beam — Robust TO RD-7 (Load + Material, α=0)",
     )
 
     det_h5 = EXAMPLE_DIR / "results" / "det" / "clamped_beam_det.h5"
@@ -48,9 +48,9 @@ def main(
         generate_comparison_gif(
             det_h5,
             res.h5_path,
-            card.ANIM_DIR / "clamped_beam_rd9_comparison.gif",
-            example_title="Clamped Beam: Deterministic (Fig. 33b) vs. Robust RD-9 (Fig. A9c)",
-            rob_subtitle="Robust RD-9 (Load + Material)",
+            card.ANIM_DIR / "clamped_beam_rd7_comparison.gif",
+            example_title="Clamped Beam: Deterministic (Fig. 33b) vs. Robust RD-7 (Fig. A9a)",
+            rob_subtitle="Robust RD-7 (Load + Mat, α=0)",
             max_frames=60,
             dpi=100,
         )
