@@ -50,7 +50,7 @@ def main(
             rob_h5,
             card.ANIM_DIR / "pinned_column_comparison.gif",
             example_title="Pinned Column: Deterministic vs. Robust TO",
-            rob_subtitle="Robust (Material + Geometric)",
+            rob_subtitle="Robust (Material, RD-2)",
         )
     return res
 

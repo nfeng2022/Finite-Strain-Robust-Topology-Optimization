@@ -64,7 +64,7 @@ SECTION = SectionConfig(
 # =============================================================================
 # 4. Uncertainty Quantification (UQ) Parameters — Load + Material
 # =============================================================================
-LOAD_COV_RATIO = 8.0 / 90.0  # Matches RD-2/RD-9 load CoV (8.89%)
+LOAD_COV_RATIO = 6.0 / 90.0  # Matches Paper RD-9 (Table 2, Fig. A9c: sigma_P = 6 N, CoV = 6.67%)
 UQ_ALPHA = 1.0
 
 MATERIAL_UQ = MaterialUQConfig(
@@ -96,7 +96,7 @@ OPT = OptimizationConfig(
     filter_enabled=True,
     filter_type="hat",
     continuation_enabled=True,
-    lp_conti=13,
+    lp_conti=20,
     pE_ini=1.0,
     del_pE=0.1,
     pL_ini=4.0,
@@ -105,12 +105,12 @@ OPT = OptimizationConfig(
     eta=0.5,
     beta_ini=1.0,
     del_beta=0.1,
-    lp_proj=13,
+    lp_proj=20,
     beta_final=4.0,
     symmetry_enabled=True,
     symmetry_type=21,
-    max_loop=550,
-    mma_move=0.25,
+    max_loop=820,
+    mma_move=0.5,
     mma_c=1000.0,
     save_interval=5,
 )

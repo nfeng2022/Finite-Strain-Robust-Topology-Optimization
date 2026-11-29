@@ -1,6 +1,6 @@
 """Model Property Card — Pinned Column (Robust Topology Optimization).
 
-Combined Material + Geometric Uncertainties (Section 7.3 & Appendix E of:
+Material Uncertainty RD-2 (Section 7.3.1, Table 2, Figure 38b of:
     N. Feng, G. Zhang, and K. Khandelwal, IJNME 2025; 126:e70143).
 """
 
@@ -62,21 +62,21 @@ SECTION = SectionConfig(
 )
 
 # =============================================================================
-# 4. Uncertainty Quantification (UQ) Parameters — Material + Geometric
+# 4. Uncertainty Quantification (UQ) Parameters — Material Uncertainty (RD-2, Fig. 38b)
 # =============================================================================
 UQ = UQConfig(
     enabled=True,
     alpha=1.0,
     material=MaterialUQConfig(
         enabled=True,
-        lc=(100.0, np.inf),     # 7 KL modes (>90% spectrum)
+        lc=(100.0, np.inf),     # Paper RD-2 (Table 2, Fig. 38b) -> 7 KL modes (>91.5% spectrum)
         field_mean=3.0,         # Lognormal(3.0, 0.5625)
         field_var=0.5625,
     ),
     geometric=GeometricUQConfig(
-        enabled=True,
-        lc=(400.0, np.inf),     # 2 KL modes (>90% spectrum)
-        lb=0.3,                 # Uniform projection threshold U(0.3, 0.8)
+        enabled=False,          # Set True (e.g., lc=(75.0, np.inf), lb=0.3, ub=0.8) for RD-4..7
+        lc=(400.0, np.inf),
+        lb=0.3,
         ub=0.8,
     ),
 )
@@ -97,26 +97,28 @@ SOLVER = NonlinearSolverConfig(
 # =============================================================================
 # 6. Topology Optimization, Continuation, Projection, Symmetry & MMA Parameters
 # =============================================================================
+# Matches Section 7.3 (pp. 28-29): r=36 mm, pE: 1.8->4.0, pL: 4.8->7.0, beta: 1.0->4.0,
+# step 0.1 every 20 iters + 200 final iters (820 total), MMA move = 0.1.
 OPT = OptimizationConfig(
     volfrac=0.25,
-    filter_radius=60.0,
+    filter_radius=36.0,
     filter_enabled=True,
     filter_type="hat",
     continuation_enabled=True,
-    lp_conti=13,
-    pE_ini=1.0,
+    lp_conti=20,
+    pE_ini=1.8,
     del_pE=0.1,
-    pL_ini=4.0,
+    pL_ini=4.8,
     del_pL=0.1,
     projection_enabled=True,
     eta=0.5,
     beta_ini=1.0,
     del_beta=0.1,
-    lp_proj=13,
+    lp_proj=20,
     beta_final=4.0,
     symmetry_enabled=True,
     symmetry_type=41,
-    max_loop=520,
+    max_loop=820,
     mma_move=0.1,
     mma_c=1000.0,
     save_interval=5,

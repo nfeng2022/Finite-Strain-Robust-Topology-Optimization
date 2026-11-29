@@ -75,15 +75,15 @@ UQ_ALPHA = 1.0          # Standard deviation weight alpha in E[f] + alpha * Std[
 
 MATERIAL_UQ = MaterialUQConfig(
     enabled=True,
-    lc=(40.0, np.inf),  # Correlation lengths [mm] -> 5 KL modes (>94% spectrum)
+    lc=(20.0, np.inf),  # Paper RD-10 (Table 2, Fig. 20a) -> 9 KL modes (>92.6% spectrum)
     field_mean=0.85,    # Lognormal(0.85, 0.0625)
     field_var=0.0625,
 )
 
 GEOMETRIC_UQ = GeometricUQConfig(
     enabled=True,
-    lc=(60.0, np.inf),  # Correlation lengths [mm] -> 4 KL modes (>96% spectrum)
-    lb=0.3,             # Uniform projection threshold U(0.3, 0.8)
+    lc=(20.0, np.inf),  # Paper RD-10 (Table 2, Fig. 20a) -> 9 KL modes (>92.6% spectrum)
+    lb=0.3,             # Uniform projection threshold U(0.3, 0.8), eta0 = 0.55
     ub=0.8,
 )
 
@@ -109,7 +109,7 @@ OPT = OptimizationConfig(
     filter_enabled=True,
     filter_type="hat",
     continuation_enabled=True,
-    lp_conti=13,
+    lp_conti=20,
     pE_ini=1.0,
     del_pE=0.1,
     pL_ini=4.0,
@@ -118,11 +118,11 @@ OPT = OptimizationConfig(
     eta=0.5,
     beta_ini=1.0,
     del_beta=0.1,
-    lp_proj=13,
+    lp_proj=20,
     beta_final=4.0,
     symmetry_enabled=True,
     symmetry_type=21,
-    max_loop=500,
+    max_loop=820,
     mma_move=0.5,
     mma_c=1000.0,
     save_interval=5,

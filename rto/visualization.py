@@ -55,13 +55,13 @@ def generate_optimization_gif(
 
         aspect = nelx / float(nely)
         if aspect >= 1.8:
-            figsize = (10.5, 4.2)
+            figsize = (10.8, 4.2)
             width_ratios = [1.35, 1.0]
         elif aspect <= 0.6:
-            figsize = (8.8, 5.4)
-            width_ratios = [0.75, 1.25]
+            figsize = (10.2, 5.8)
+            width_ratios = [0.75, 1.35]
         else:
-            figsize = (9.6, 4.6)
+            figsize = (9.8, 4.7)
             width_ratios = [1.05, 1.05]
 
         obj_ymin = float(np.min(obj_hist)) * 0.92
@@ -105,9 +105,15 @@ def generate_optimization_gif(
             h_idx = min(h_idx, len(iters_hist) - 1)
             cur_obj = obj_hist[h_idx]
             cur_vol = vol_hist[h_idx]
+            if aspect <= 0.6:
+                top_title = f"{title}\nIter {it_val} | Obj={cur_obj:.1f}\nVol={cur_vol:.3f}"
+                title_fs = 9.5
+            else:
+                top_title = f"{title}\nIter {it_val} | Obj = {cur_obj:.2f} | Vol = {cur_vol:.3f}"
+                title_fs = 10.5
             ax_top.set_title(
-                f"{title}\nIter {it_val} | Obj = {cur_obj:.2f} | Vol = {cur_vol:.3f}",
-                fontsize=10.5, fontweight="bold", pad=8,
+                top_title,
+                fontsize=title_fs, fontweight="bold", pad=8,
             )
 
             # Right panel: objective & volume convergence
@@ -196,11 +202,11 @@ def generate_comparison_gif(
 
         aspect = nelx_r / float(nely_r)
         if aspect >= 1.8:
-            figsize = (10.8, 3.6)
+            figsize = (11.0, 3.8)
         elif aspect <= 0.6:
-            figsize = (7.2, 6.0)
+            figsize = (8.4, 6.4)
         else:
-            figsize = (9.2, 4.8)
+            figsize = (9.4, 4.9)
 
         for k in range(n_frames):
             gd = fd["steps"][keys_d[idx_d[k]]]
@@ -218,14 +224,20 @@ def generate_comparison_gif(
             fig.suptitle(example_title, fontsize=12, fontweight="bold", y=0.98)
 
             ax1.imshow(rho_d, cmap=cmap, vmin=0.0, vmax=1.0, interpolation="bilinear")
-            ax1.set_title(f"Deterministic (Iter {it_d}, f₀={obj_d[hd]:.2f})", fontsize=10, pad=6)
+            if aspect <= 0.6:
+                ax1.set_title(f"Deterministic\nIter {it_d} | f₀ = {obj_d[hd]:.1f}", fontsize=9.5, pad=6)
+            else:
+                ax1.set_title(f"Deterministic (Iter {it_d}, f₀={obj_d[hd]:.2f})", fontsize=10, pad=6)
             ax1.set_xticks([]); ax1.set_yticks([])
 
             ax2.imshow(rho_r, cmap=cmap, vmin=0.0, vmax=1.0, interpolation="bilinear")
-            ax2.set_title(f"{rob_subtitle} (Iter {it_r}, Obj={obj_r[hr]:.2f})", fontsize=10, pad=6)
+            if aspect <= 0.6:
+                ax2.set_title(f"{rob_subtitle}\nIter {it_r} | Obj = {obj_r[hr]:.1f}", fontsize=9.5, pad=6)
+            else:
+                ax2.set_title(f"{rob_subtitle} (Iter {it_r}, Obj={obj_r[hr]:.2f})", fontsize=10, pad=6)
             ax2.set_xticks([]); ax2.set_yticks([])
 
-            fig.tight_layout(rect=[0, 0, 1, 0.93])
+            fig.tight_layout(rect=[0, 0, 1, 0.92], w_pad=2.2)
             fig.canvas.draw()
             rgba = np.asarray(fig.canvas.buffer_rgba())
             img_rgb = Image.fromarray(rgba[:, :, :3].copy())

@@ -40,7 +40,7 @@ def main(
     generate_optimization_gif(
         res.h5_path,
         card.ANIM_DIR / f"{card.CASE_NAME}.gif",
-        title="Pinned Column — Robust TO (Mat + Geo)",
+        title="Pinned Column — Robust TO (Material, RD-2)",
     )
 
     det_h5 = EXAMPLE_DIR / "results" / "det" / "pinned_column_det.h5"
@@ -50,7 +50,7 @@ def main(
             res.h5_path,
             card.ANIM_DIR / "pinned_column_comparison.gif",
             example_title="Pinned Column: Deterministic vs. Robust TO",
-            rob_subtitle="Robust (Material + Geometric)",
+            rob_subtitle="Robust (Material, RD-2)",
         )
     return res
 

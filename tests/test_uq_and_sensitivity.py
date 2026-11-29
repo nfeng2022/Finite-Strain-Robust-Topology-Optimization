@@ -83,14 +83,14 @@ def test_robust_adjoint_sensitivity_all_three_uncertainties_vs_fd():
         material=MaterialUQConfig(
             enabled=True, lc=(800.0, 800.0), field_mean=50.0, field_var=6.26 ** 2
         ),
-        geometric=GeometricUQConfig(enabled=True, lc=(800.0, 800.0), lb=0.0, ub=1.0),
+        geometric=GeometricUQConfig(enabled=True, lc=(800.0, 800.0), lb=0.3, ub=0.8),
     )
     uq_data = prepare_uq_data(mesh, mat, uq_cfg)
     assert uq_data.m1 == 2 and uq_data.m2 >= 1 and uq_data.m3 >= 1
 
     H = build_density_filter(mesh.centroids, radius=75.0)
     beta_proj = 2.0
-    eta = 0.5
+    eta = 0.5 * (uq_cfg.geometric.lb + uq_cfg.geometric.ub)  # 0.55 at xi=0 (Eq. 21)
 
     # Use spatially varying design so all nonlinear + linear energy + projection derivatives are active
     rng = np.random.default_rng(123)

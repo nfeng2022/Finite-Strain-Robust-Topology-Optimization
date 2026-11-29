@@ -53,13 +53,13 @@ All three benchmark problems from Section 7 of the paper were run in both **dete
 
 ### Example 1: Compression Block
 
-- **Domain**: $300 \times 300\text{ mm}$, thickness $10\text{ mm}$, $80 \times 80$ Q4 mesh, $E = 0.85\text{ MPa}$, $\nu = 0.4$, $V_f = 0.50$, total vertical top load $-12.88\text{ N}$, vertical half-symmetry (`21`).
-- **Uncertainties (Robust)**: Combined loading ($\sigma_F / |F_y| = 3.95\%$), material ($E \sim \mathrm{Lognormal}(0.85, 0.0625)$, $l_c = (40, \infty)\text{ mm}$, 5 KL modes), and geometric ($\bar{\eta} \sim \mathcal{U}[0.3, 0.8]$, $l_c = (60, \infty)\text{ mm}$, 4 KL modes), $m = 11$ random variables, $\alpha = 1.0$.
-- **Observation**: The deterministic optimum forms slender vertical columns aligned strictly with the nominal downward load, whereas the robust optimum develops diagonal shear-bracing struts and an X-braced core to resist uncertain lateral loads, material softening, and boundary erosion.
+- **Domain**: $300 \times 300\text{ mm}$, thickness $10\text{ mm}$, $80 \times 80$ Q4 mesh (full $160 \times 160$ mesh also included in `mesh/`), $E = 0.85\text{ MPa}$, $\nu = 0.4$, $V_f = 0.50$, total vertical top load $-12.88\text{ N}$, top $3.75\text{ mm}$ solid layer, vertical half-symmetry (`21`).
+- **Uncertainties (Robust, Paper Table 2 `RD-10`, Fig. 20a)**: Combined loading ($\sigma_F / |F_y| = 3.95\%$, $\boldsymbol{\Sigma}_P = 10^{-5}\mathbf{I}$), material ($E \sim \mathrm{Lognormal}(0.85, 0.0625)$, $l_c = (20, \infty)\text{ mm}$, 9 KL modes), and geometric ($\bar{\eta} \sim \mathcal{U}[0.3, 0.8]$, $l_c = (20, \infty)\text{ mm}$, 9 KL modes), $m = 20$ random variables, $\alpha = 1.0$, 820 iterations.
+- **Observation**: The deterministic optimum (reproducing Fig. 1b) forms slender vertical columns aligned strictly with the nominal downward load, whereas the robust optimum (`RD-10`) develops a central column with diagonal shear-bracing struts and curved outer legs to resist uncertain lateral loads, material softening, and boundary erosion.
 
 ![Compression Block Comparison](docs/animations/compression_block_comparison.gif)
 
-| Deterministic Optimization Evolution | Robust Optimization Evolution (Load + Material + Geometric) |
+| Deterministic Optimization Evolution | Robust Optimization Evolution (`RD-10`: Load + Material + Geometric) |
 | :---: | :---: |
 | ![Compression Block Det](docs/animations/compression_block_det.gif) | ![Compression Block Robust](docs/animations/compression_block_robust.gif) |
 
@@ -67,13 +67,13 @@ All three benchmark problems from Section 7 of the paper were run in both **dete
 
 ### Example 2: Clamped Beam
 
-- **Domain**: $300 \times 100\text{ mm}$, thickness $100\text{ mm}$, $120 \times 40$ Q4 mesh, $E = 10\text{ MPa}$, $\nu = 0.4$, $V_f = 0.20$, top-center downward load $-810\text{ N}$ over a $10\text{ mm}$ solid pad, vertical half-symmetry (`21`).
-- **Uncertainties (Robust)**: Combined loading ($\sigma_F / |F_y| = 8.89\%$) and material ($E \sim \mathrm{Lognormal}(10, 4)$, $l_c = (90, \infty)\text{ mm}$, 3 KL modes), $m = 5$ random variables, $\alpha = 1.0$.
-- **Observation**: Under large deformation, the deterministic design transitions into a nonlinear tension-hanging V-truss with an open central A-frame. Incorporating load and material uncertainties introduces a central vertical stiffening strut inside the A-frame and shallower tension chords to stabilize the load path and reduce compliance variance.
+- **Domain**: $300 \times 100\text{ mm}$, thickness $100\text{ mm}$, $120 \times 40$ Q4 mesh, $E = 10\text{ MPa}$, $\nu = 0.4$, $V_f = 0.20$, top-center downward load $-810\text{ N}$ over a $10 \times 3.75\text{ mm}$ solid pad, vertical half-symmetry (`21`).
+- **Uncertainties (Robust, Paper Table 2 `RD-9`, Appendix D Fig. A9c)**: Combined loading ($\sigma_P / |P_y| = 6/90 = 6.67\%$, $\boldsymbol{\Sigma}_P = 36\mathbf{I}$) and material ($E \sim \mathrm{Lognormal}(10, 4)$, $l_c = (90, \infty)\text{ mm}$, 3 KL modes), $m = 5$ random variables, $\alpha = 1.0$, 820 iterations.
+- **Observation**: Under large deformation, the deterministic design (Fig. 33b) forms a nonlinear tension-hanging V-truss with an open central A-frame. Incorporating combined load and material uncertainties (`RD-9`, matching Fig. A9c) tightens the central triangle, thickens the lower tension junction, and shallows the outer chords to stabilize the load path and reduce compliance variance.
 
 ![Clamped Beam Comparison](docs/animations/clamped_beam_comparison.gif)
 
-| Deterministic Optimization Evolution | Robust Optimization Evolution (Load + Material) |
+| Deterministic Optimization Evolution | Robust Optimization Evolution (`RD-9`: Load + Material) |
 | :---: | :---: |
 | ![Clamped Beam Det](docs/animations/clamped_beam_det.gif) | ![Clamped Beam Robust](docs/animations/clamped_beam_robust.gif) |
 
@@ -81,13 +81,13 @@ All three benchmark problems from Section 7 of the paper were run in both **dete
 
 ### Example 3: Pinned Column
 
-- **Domain**: $1200 \times 3600\text{ mm}$, thickness $100\text{ mm}$, $60 \times 180$ Q4 mesh, $E = 3\text{ MPa}$, $\nu = 0.4$, $V_f = 0.25$, top-center compressive load $-1500\text{ N}$ with bottom pin and top roller supports, quarter-symmetry (`41`).
-- **Uncertainties (Robust)**: Spatially varying material random field ($E \sim \mathrm{Lognormal}(3.0, 0.5625)$, $l_c = (100, \infty)\text{ mm}$, 7 KL modes) and geometric random field, $\alpha = 1.0$.
-- **Observation**: Without explicit buckling constraints, deterministic compliance minimization converges to a solid straight column susceptible to Euler buckling. Introducing symmetry-breaking random fields naturally promotes a wider hollow laced/braced column geometry with substantially higher bending stiffness.
+- **Domain**: $1200 \times 3600\text{ mm}$, thickness $100\text{ mm}$, $60 \times 180$ Q4 mesh, $E = 3\text{ MPa}$, $\nu = 0.4$, $V_f = 0.25$, top-center compressive load $-1500\text{ N}$ with bottom pin and top roller supports, $r = 36\text{ mm}$, quarter-symmetry (`41`).
+- **Uncertainties (Robust, Paper Table 2 `RD-2`, Section 7.3.1 Fig. 38b)**: Spatially varying material random field ($E \sim \mathrm{Lognormal}(3.0, 0.5625)$, $l_c = (100, \infty)\text{ mm}$, 7 KL modes), $m = 7$ random variables, $\alpha = 1.0$, continuation $p_E: 1.8 \to 4.0$, $p_L: 4.8 \to 7.0$, $\beta: 1.0 \to 4.0$, 820 iterations.
+- **Observation**: Without explicit buckling constraints, deterministic compliance minimization (Fig. 37b) converges to a solid straight column susceptible to Euler buckling. Introducing the symmetry-breaking material random field (`RD-2`, reproducing Fig. 38b) naturally evolves a wide hollow elliptical double-arch column with four internal X-braces and substantially higher bending stiffness.
 
 ![Pinned Column Comparison](docs/animations/pinned_column_comparison.gif)
 
-| Deterministic Optimization Evolution | Robust Optimization Evolution |
+| Deterministic Optimization Evolution | Robust Optimization Evolution (`RD-2`: Material) |
 | :---: | :---: |
 | ![Pinned Column Det](docs/animations/pinned_column_det.gif) | ![Pinned Column Robust](docs/animations/pinned_column_robust.gif) |
 
@@ -95,14 +95,14 @@ All three benchmark problems from Section 7 of the paper were run in both **dete
 
 ### Benchmark Summary
 
-| Example | Mesh (`nelx × nely`) | Mode | Uncertainties ($m$) | Iterations | Final Objective $\mathcal{F}_0$ | Mean $\mathbb{E}[f_0]$ | Std $\mathrm{Std}[f_0]$ | Volume Frac. |
+| Example | Mesh (`nelx × nely`) | Mode (Paper Ref.) | Uncertainties ($m$) | Iterations | Final Objective $\mathcal{F}_0$ | Mean $\mathbb{E}[f_0]$ | Std $\mathrm{Std}[f_0]$ | Volume Frac. |
 | :--- | :---: | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| **Compression Block** | `80 × 80` | Deterministic | — (`0`) | 820 | `38.88` | `38.88` | `0.00` | `0.5000` |
-| **Compression Block** | `80 × 80` | Robust ($\alpha=1$) | Load + Mat + Geo (`11`) | 500 | `58.80` | `48.05` | `10.75` | `0.5000` |
-| **Clamped Beam** | `120 × 40` | Deterministic | — (`0`) | 550 | `19,206.18` | `19,206.18` | `0.00` | `0.2000` |
-| **Clamped Beam** | `120 × 40` | Robust ($\alpha=1$) | Load + Mat (`5`) | 550 | `26,030.13` | `21,672.49` | `4,357.63` | `0.2000` |
-| **Pinned Column** | `60 × 180` | Deterministic | — (`0`) | 520 | `92,735.52` | `92,735.52` | `0.00` | `0.2500` |
-| **Pinned Column** | `60 × 180` | Robust ($\alpha=1$) | Mat + Geo (`9`) | 520 | `276,185.95` | `182,299.89` | `93,886.07` | `0.2442` |
+| **Compression Block** | `80 × 80` | Deterministic (Fig. 1b) | — (`0`) | 820 | `38.88` | `38.88` | `0.00` | `0.5000` |
+| **Compression Block** | `80 × 80` | Robust `RD-10` (Fig. 20a) | Load + Mat + Geo (`20`) | 820 | `56.51` | `48.42` | `8.09` | `0.5000` |
+| **Clamped Beam** | `120 × 40` | Deterministic (Fig. 33b) | — (`0`) | 550 | `19,206.18` | `19,206.18` | `0.00` | `0.2000` |
+| **Clamped Beam** | `120 × 40` | Robust `RD-9` (Fig. A9c) | Load + Mat (`5`) | 820 | `24,547.05` | `20,875.70` | `3,671.34` | `0.2000` |
+| **Pinned Column** | `60 × 180` | Deterministic (Fig. 37b) | — (`0`) | 520 | `92,735.52` | `92,735.52` | `0.00` | `0.2500` |
+| **Pinned Column** | `60 × 180` | Robust `RD-2` (Fig. 38b) | Material (`7`) | 820 | `127,012.98` | `110,832.40` | `16,180.58` | `0.2500` |
 
 ---
 

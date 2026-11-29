@@ -101,9 +101,17 @@ class TopologyOptimizer:
         if np.any(self.solid_mask):
             x_filt[self.solid_mask] = 1.0
 
+        # When geometric uncertainty is active, both FEA/UQ (at xi=0, Eq. 21) and the volume
+        # constraint use the nominal cutoff eta0 = 0.5*(lb + ub) (matching MATLAB OPTIMIZATION_*.m
+        # and Paper Fig. 20b). Otherwise use opt.eta (default 0.5).
+        eta_eff = (
+            0.5 * (self.uq_data.geo_lb + self.uq_data.geo_ub)
+            if self.uq_data.flg_geometric
+            else self.config.opt.eta
+        )
+
         if proj_active:
-            eta = self.config.opt.eta
-            x_phys, drho_dfilt = heaviside_project(x_filt, beta_proj, eta)
+            x_phys, drho_dfilt = heaviside_project(x_filt, beta_proj, eta_eff)
         else:
             x_phys = x_filt.copy()
             drho_dfilt = np.ones_like(x_filt)
@@ -112,7 +120,7 @@ class TopologyOptimizer:
             x_phys[self.solid_mask] = 1.0
             drho_dfilt[self.solid_mask] = 0.0
 
-        return x_filt, x_phys, drho_dfilt
+        return x_filt, x_phys, drho_dfilt, x_phys, drho_dfilt
 
     def run(
         self,
@@ -204,7 +212,7 @@ class TopologyOptimizer:
         t_it = time.perf_counter()
         proj_active_init = bool(opt.projection_enabled)
         beta_init = float(beta_sched[0]) if proj_active_init else 0.0
-        x_filt, x_phys, drho_dfilt = self._apply_filter_and_projection(
+        x_filt, x_phys, drho_dfilt, x_vol, dvol_dfilt = self._apply_filter_and_projection(
             x, proj_active_init, beta_init
         )
         pE = float(pE_sched[0])
@@ -223,16 +231,16 @@ class TopologyOptimizer:
         f0 = ev.objective
         df0_phys = ev.df0_dxPhys
         f0_scale = 1.0 / max(abs(f0), 1e-12)
-        vol_cur = float(np.mean(x_phys))
+        vol_cur = float(np.mean(x_vol))
         dt_it = time.perf_counter() - t_it
 
-        def record(it_num, ev_res, x_d, x_f, x_p, pE_v, pEL_v, beta_v, ch_x, ch_f, dt_v):
+        def record(it_num, ev_res, x_d, x_f, x_p, x_v, pE_v, pEL_v, beta_v, ch_x, ch_f, dt_v):
             hist["iteration"].append(float(it_num))
             hist["objective"].append(ev_res.objective)
             hist["mean_compliance"].append(ev_res.mean_f)
             hist["std_compliance"].append(ev_res.std_f)
             hist["nominal_compliance"].append(ev_res.f0_nominal)
-            hist["volume_fraction"].append(float(np.mean(x_p)))
+            hist["volume_fraction"].append(float(np.mean(x_v)))
             hist["p_simp"].append(pE_v)
             hist["p_simpL"].append(pEL_v)
             hist["beta"].append(beta_v)
@@ -250,7 +258,7 @@ class TopologyOptimizer:
                     ev_res.fea.eleEnergy, ev_res.fea.eleP, ev_res.df0_dxPhys,
                 )
 
-        record(1, ev, x, x_filt, x_phys, pE, pEL, beta_init, 1.0, 1.0, dt_it)
+        record(1, ev, x, x_filt, x_phys, x_vol, pE, pEL, beta_init, 1.0, 1.0, dt_it)
         if print_every > 0:
             print(
                 f"  It:{1:4d} | f0:{f0:11.4f} (E:{ev.mean_f:9.4f}, S:{ev.std_f:8.4f}) | "
@@ -271,12 +279,12 @@ class TopologyOptimizer:
             # Chain rule for current sensitivities w.r.t. design variable x
             f0_scaled = f0_scale * f0
             df0 = f0_scale * df0_phys.copy()
-            fi = np.array([float(np.sum(x_phys)) / (nele * opt.volfrac) - 1.0], dtype=np.float64)
+            fi = np.array([float(np.sum(x_vol)) / (nele * opt.volfrac) - 1.0], dtype=np.float64)
             dfi = dv.copy()
 
             # Projection chain rule
             df0 = df0 * drho_dfilt
-            dfi = dfi * drho_dfilt
+            dfi = dfi * dvol_dfilt
 
             # Density filter chain rule
             if self.H is not None:
@@ -346,7 +354,7 @@ class TopologyOptimizer:
             proj_active = bool(opt.projection_enabled)
             beta_cur = float(beta_sched[loop - 1]) if proj_active else 0.0
 
-            x_filt, x_phys, drho_dfilt = self._apply_filter_and_projection(
+            x_filt, x_phys, drho_dfilt, x_vol, dvol_dfilt = self._apply_filter_and_projection(
                 x, proj_active, beta_cur
             )
 
@@ -372,12 +380,12 @@ class TopologyOptimizer:
             f0_scaled_prev = f0_scale * f0
             dt_it = time.perf_counter() - t_it
 
-            record(loop, ev, x, x_filt, x_phys, pE, pEL, beta_cur, change_x, change_f, dt_it)
+            record(loop, ev, x, x_filt, x_phys, x_vol, pE, pEL, beta_cur, change_x, change_f, dt_it)
 
             if print_every > 0 and (loop % print_every == 0 or loop == max_loop):
                 print(
                     f"  It:{loop:4d} | f0:{f0:11.4f} (E:{ev.mean_f:9.4f}, S:{ev.std_f:8.4f}) | "
-                    f"vol:{float(np.mean(x_phys)):.4f} | pE:{pE:.1f} beta:{beta_cur:.1f} | "
+                    f"vol:{float(np.mean(x_vol)):.4f} | pE:{pE:.1f} beta:{beta_cur:.1f} | "
                     f"dx:{change_x:.2e} | c_upd:{ev.fea.num_c_updates} | {dt_it:.2f}s"
                 )
 
@@ -398,7 +406,7 @@ class TopologyOptimizer:
             writer.close()
 
         elapsed = time.perf_counter() - t0
-        print(f"[{cfg.name}] Finished in {elapsed:.1f}s | Final f0 = {f0:.4f} | Vol = {np.mean(x_phys):.4f}")
+        print(f"[{cfg.name}] Finished in {elapsed:.1f}s | Final f0 = {f0:.4f} | Vol = {np.mean(x_vol):.4f}")
 
         return OptimizationResult(
             x_design=x,
