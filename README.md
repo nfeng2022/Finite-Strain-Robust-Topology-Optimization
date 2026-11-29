@@ -57,11 +57,17 @@ All three benchmark problems from Section 7 of the paper were run in both **dete
 - **Uncertainties (Robust, Paper Table 2 `RD-10`, Fig. 20a)**: Combined loading ($\sigma_F / |F_y| = 3.95\%$, $\boldsymbol{\Sigma}_P = 10^{-5}\mathbf{I}$), material ($E \sim \mathrm{Lognormal}(0.85, 0.0625)$, $l_c = (20, \infty)\text{ mm}$, 9 KL modes), and geometric ($\bar{\eta} \sim \mathcal{U}[0.3, 0.8]$, $l_c = (20, \infty)\text{ mm}$, 9 KL modes), $m = 20$ random variables, $\alpha = 1.0$, 820 iterations.
 - **Observation**: The deterministic optimum (reproducing Fig. 1b) forms slender vertical columns aligned strictly with the nominal downward load, whereas the robust optimum (`RD-10`) develops a central column with diagonal shear-bracing struts and curved outer legs to resist uncertain lateral loads, material softening, and boundary erosion.
 
-![Compression Block Comparison](docs/animations/compression_block_comparison.gif)
+#### Final Optimized Topologies (Deterministic vs. Robust `RD-10`)
 
-| Deterministic Optimization Evolution | Robust Optimization Evolution (`RD-10`: Load + Material + Geometric) |
+![Compression Block Final Topologies](docs/animations/compression_block_rd10_summary.png)
+
+#### Side-by-Side Optimization Animation
+
+![Compression Block Comparison](docs/animations/compression_block_rd10_comparison.gif)
+
+| Deterministic Optimization Evolution (Fig. 1b) | Robust Optimization Evolution (`RD-10`: Load + Material + Geometric) |
 | :---: | :---: |
-| ![Compression Block Det](docs/animations/compression_block_det.gif) | ![Compression Block Robust](docs/animations/compression_block_robust.gif) |
+| ![Compression Block Det](docs/animations/compression_block_det_fig1b.gif) | ![Compression Block Robust](docs/animations/compression_block_rd10_robust.gif) |
 
 ---
 
@@ -71,11 +77,17 @@ All three benchmark problems from Section 7 of the paper were run in both **dete
 - **Uncertainties (Robust, Paper Table 2 `RD-9`, Appendix D Fig. A9c)**: Combined loading ($\sigma_P / |P_y| = 6/90 = 6.67\%$, $\boldsymbol{\Sigma}_P = 36\mathbf{I}$) and material ($E \sim \mathrm{Lognormal}(10, 4)$, $l_c = (90, \infty)\text{ mm}$, 3 KL modes), $m = 5$ random variables, $\alpha = 1.0$, 820 iterations.
 - **Observation**: Under large deformation, the deterministic design (Fig. 33b) forms a nonlinear tension-hanging V-truss with an open central A-frame. Incorporating combined load and material uncertainties (`RD-9`, matching Fig. A9c) tightens the central triangle, thickens the lower tension junction, and shallows the outer chords to stabilize the load path and reduce compliance variance.
 
-![Clamped Beam Comparison](docs/animations/clamped_beam_comparison.gif)
+#### Final Optimized Topologies (Deterministic vs. Robust `RD-9`)
 
-| Deterministic Optimization Evolution | Robust Optimization Evolution (`RD-9`: Load + Material) |
+![Clamped Beam Final Topologies](docs/animations/clamped_beam_rd9_summary.png)
+
+#### Side-by-Side Optimization Animation
+
+![Clamped Beam Comparison](docs/animations/clamped_beam_rd9_comparison.gif)
+
+| Deterministic Optimization Evolution (Fig. 33b) | Robust Optimization Evolution (`RD-9`: Load + Material) |
 | :---: | :---: |
-| ![Clamped Beam Det](docs/animations/clamped_beam_det.gif) | ![Clamped Beam Robust](docs/animations/clamped_beam_robust.gif) |
+| ![Clamped Beam Det](docs/animations/clamped_beam_det_fig33b.gif) | ![Clamped Beam Robust](docs/animations/clamped_beam_rd9_robust.gif) |
 
 ---
 
@@ -85,11 +97,17 @@ All three benchmark problems from Section 7 of the paper were run in both **dete
 - **Uncertainties (Robust, Paper Table 2 `RD-2`, Section 7.3.1 Fig. 38b)**: Spatially varying material random field ($E \sim \mathrm{Lognormal}(3.0, 0.5625)$, $l_c = (100, \infty)\text{ mm}$, 7 KL modes), $m = 7$ random variables, $\alpha = 1.0$, continuation $p_E: 1.8 \to 4.0$, $p_L: 4.8 \to 7.0$, $\beta: 1.0 \to 4.0$, 820 iterations.
 - **Observation**: Without explicit buckling constraints, deterministic compliance minimization (Fig. 37b) converges to a solid straight column susceptible to Euler buckling. Introducing the symmetry-breaking material random field (`RD-2`, reproducing Fig. 38b) naturally evolves a wide hollow elliptical double-arch column with four internal X-braces and substantially higher bending stiffness.
 
-![Pinned Column Comparison](docs/animations/pinned_column_comparison.gif)
+#### Final Optimized Topologies (Deterministic vs. Robust `RD-2`)
 
-| Deterministic Optimization Evolution | Robust Optimization Evolution (`RD-2`: Material) |
+![Pinned Column Final Topologies](docs/animations/pinned_column_rd2_summary.png)
+
+#### Side-by-Side Optimization Animation
+
+![Pinned Column Comparison](docs/animations/pinned_column_rd2_comparison.gif)
+
+| Deterministic Optimization Evolution (Fig. 37b) | Robust Optimization Evolution (`RD-2`: Material) |
 | :---: | :---: |
-| ![Pinned Column Det](docs/animations/pinned_column_det.gif) | ![Pinned Column Robust](docs/animations/pinned_column_robust.gif) |
+| ![Pinned Column Det](docs/animations/pinned_column_det_fig37b.gif) | ![Pinned Column Robust](docs/animations/pinned_column_rd2_robust.gif) |
 
 ---
 
