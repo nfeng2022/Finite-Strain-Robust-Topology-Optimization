@@ -57,6 +57,10 @@ All three benchmark problems from Section 7 of the paper were run in both **dete
 - **Uncertainties (Robust, Paper Table 2 `RD-10`, Fig. 20a)**: Combined loading ($\sigma_F / |F_y| = 3.95\%$, $\boldsymbol{\Sigma}_P = 10^{-5}\mathbf{I}$), material ($E \sim \mathrm{Lognormal}(0.85, 0.0625)$, $l_c = (20, \infty)\text{ mm}$, 9 KL modes), and geometric ($\bar{\eta} \sim \mathcal{U}[0.3, 0.8]$, $l_c = (20, \infty)\text{ mm}$, 9 KL modes), $m = 20$ random variables, $\alpha = 1.0$, 820 iterations on the full $160 \times 160$ paper mesh.
 - **Observation**: The deterministic optimum (reproducing Fig. 1b) forms slender vertical columns aligned strictly with the nominal downward load, whereas the robust optimum (`RD-10`, reproducing Fig. 20a) merges the load path into two thick curved outer Y-legs flanking a central vertical column with upper diagonal shear-bracing arches to resist uncertain lateral loads, material softening, and boundary erosion.
 
+#### Design Problem Setup
+
+![Compression Block Design Problem Setup](docs/figures/compression_block_setup.png)
+
 #### Final Optimized Topologies (Deterministic vs. Robust `RD-10`)
 
 ![Compression Block Final Topologies](docs/animations/compression_block_rd10_160x160_summary.png)
@@ -77,6 +81,10 @@ All three benchmark problems from Section 7 of the paper were run in both **dete
 - **Uncertainties (Robust, Paper Table 2 `RD-7`, Appendix D Fig. A9a)**: Combined loading ($\sigma_P / |P_y| = 6/90 = 6.67\%$, $\boldsymbol{\Sigma}_P = 36\mathbf{I}$) and material ($E \sim \mathrm{Lognormal}(10, 4)$, $l_c = (90, \infty)\text{ mm}$, 3 KL modes), $m = 5$ random variables, $\alpha = 0.0$ (expected compliance minimization $\mathcal{F}_0 = \mathbb{E}[f_0]$), 650 iterations (with variance-stabilized continuation through the early arch snap-through bifurcation followed by 250 full iterations at exact `RD-7` parameters).
 - **Observation**: Under large deformation, the deterministic design (Fig. 33b) transitions into a nonlinear tension-hanging V-truss with an open central A-frame. Incorporating combined load and material uncertainties under the Figure A9(a) `RD-7` setting ($\alpha = 0$) introduces a distinct **vertical central stiffening strut** splitting the inner A-frame triangle into two symmetric sub-triangles to resist lateral load perturbations and spatially varying modulus softening.
 
+#### Design Problem Setup
+
+![Clamped Beam Design Problem Setup](docs/figures/clamped_beam_setup.png)
+
 #### Final Optimized Topologies (Deterministic vs. Robust `RD-7`)
 
 ![Clamped Beam Final Topologies](docs/animations/clamped_beam_rd7_figA9a_summary.png)
@@ -96,6 +104,10 @@ All three benchmark problems from Section 7 of the paper were run in both **dete
 - **Domain**: $1200 \times 3600\text{ mm}$, thickness $100\text{ mm}$, $60 \times 180$ Q4 mesh, $E = 3\text{ MPa}$, $\nu = 0.4$, $V_f = 0.25$, top-center compressive load $-1500\text{ N}$ with bottom pin and top roller supports, $r = 36\text{ mm}$, quarter-symmetry (`41`).
 - **Uncertainties (Robust, Paper Table 2 `RD-2`, Section 7.3.1 Fig. 38b)**: Spatially varying material random field ($E \sim \mathrm{Lognormal}(3.0, 0.5625)$, $l_c = (100, \infty)\text{ mm}$, 7 KL modes), $m = 7$ random variables, $\alpha = 1.0$, continuation $p_E: 1.8 \to 4.0$, $p_L: 4.8 \to 7.0$, $\beta: 1.0 \to 4.0$, 820 iterations.
 - **Observation**: Without explicit buckling constraints, deterministic compliance minimization (Fig. 37b) converges to a solid straight column susceptible to Euler buckling. Introducing the symmetry-breaking material random field (`RD-2`, reproducing Fig. 38b) naturally evolves a wide hollow elliptical double-arch column with four internal X-braces and substantially higher bending stiffness.
+
+#### Design Problem Setup
+
+![Pinned Column Design Problem Setup](docs/figures/pinned_column_setup.png)
 
 #### Final Optimized Topologies (Deterministic vs. Robust `RD-2`)
 
@@ -197,7 +209,11 @@ Finite-Strain-Robust-Topology-Optimization/
 │   ├── test_constitutive.py       # Tensor derivatives (P, A4, A6, A8), Heaviside, Kronecker KL tests
 │   ├── test_filters_symmetry.py   # Symmetry adjointness, density filter, FEAP parser, H5/XDMF I/O tests
 │   └── test_uq_and_sensitivity.py # Adjoint vs. central FD (all 3 UQs) & perturbation UQ vs. Monte Carlo
-├── docs/animations/               # Pre-generated GIF animations and summary figures
+├── scripts/
+│   └── generate_setup_figures.py  # Reproducible design problem setup schematics generator
+├── docs/
+│   ├── figures/                   # Design problem setup schematics for all 3 examples
+│   └── animations/                # Pre-generated GIF animations and summary figures
 ├── pyproject.toml
 ├── requirements.txt
 ├── LICENSE
