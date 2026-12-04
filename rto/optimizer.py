@@ -1,4 +1,17 @@
-"""Main topology optimization driver for deterministic and robust finite-strain problems."""
+"""Main topology optimization driver for deterministic and robust finite-strain problems.
+
+Orchestrates the full MATLAB-equivalent optimization workflow (OPTIMIZATION_*.m):
+  1. Precompute uniform Q4 element matrices, KL uncertainty basis (UQData),
+     density filter matrix H, and geometrical symmetry operator.
+  2. Build piecewise-constant continuation schedules for SIMP exponents (pE, pL)
+     and Heaviside projection sharpness (beta), optionally delaying projection
+     until SIMP continuation completes (unless geometric UQ requires eta from iter 1).
+  3. Main MMA optimization loop:
+       - Apply sensitivity chain rule through Heaviside projection and density filter
+       - Map active design variables/gradients through symmetry subspace -> MMA update
+       - Filter & project updated densities -> nonlinear FEA + UQ + adjoint sensitivity
+       - Stream live convergence logs (.log) and HDF5/XDMF ParaView snapshots (.h5/.xmf)
+"""
 
 from __future__ import annotations
 
@@ -19,19 +32,29 @@ from .random_field import UQData, prepare_uq_data
 from .uq_sensitivity import evaluate_deterministic, evaluate_robust
 
 
+# =============================================================================
+# === OPTIMIZATION RESULT DATA CONTAINER ===
+# =============================================================================
+
+
 @dataclass
 class OptimizationResult:
     """Summary output returned after running TopologyOptimizer."""
 
-    x_design: np.ndarray
-    x_filtered: np.ndarray
-    x_phys: np.ndarray
-    u_final: np.ndarray
-    history: Dict[str, np.ndarray]
-    h5_path: Optional[Path]
-    xmf_path: Optional[Path]
-    elapsed_seconds: float
-    log_path: Optional[Path] = None
+    x_design: np.ndarray            # (nele,) final mathematical design variables x in [0, 1]
+    x_filtered: np.ndarray          # (nele,) density-filtered variables x_tilde = H x
+    x_phys: np.ndarray              # (nele,) physical densities rho after Heaviside projection
+    u_final: np.ndarray             # (ndof,) converged final displacement vector at full load
+    history: Dict[str, np.ndarray]  # Per-iteration scalar convergence histories
+    h5_path: Optional[Path]         # Path to HDF5 archive (.h5), or None if not written
+    xmf_path: Optional[Path]        # Path to ParaView XDMF collection (.xmf), or None
+    elapsed_seconds: float          # Total wall-clock runtime of the optimization [s]
+    log_path: Optional[Path] = None # Path to real-time convergence log (.log), or None
+
+
+# =============================================================================
+# === CONTINUATION & PROJECTION SCHEDULE BUILDERS ===
+# =============================================================================
 
 
 def _continuation_duration(ini: float, final: float, step: float, lp: int) -> int:
@@ -54,6 +77,7 @@ def _build_projection_schedule(
     ``eta`` models the geometric uncertainty field, so projection must stay active from
     iteration 1 and the delayed option is automatically overridden.
     """
+    # --- Sub-step: Handle disabled projection ---
     if not opt.projection_enabled:
         return (
             np.zeros(max_loop, dtype=bool),
@@ -62,6 +86,7 @@ def _build_projection_schedule(
             False,
         )
 
+    # --- Sub-step: Determine whether delayed projection is active or overridden by geometric UQ ---
     overridden = bool(opt.projection_after_continuation and geo_uq_active)
     delay_proj = bool(
         opt.projection_after_continuation
@@ -76,6 +101,7 @@ def _build_projection_schedule(
             _continuation_duration(opt.pL_ini, mat.p_simpL, opt.del_pL, opt.lp_conti),
         )
 
+    # --- Sub-step: Populate boolean activation mask and beta continuation array ---
     proj_active = np.zeros(max_loop, dtype=bool)
     beta_sched = np.zeros(max_loop, dtype=np.float64)
     if start_idx < max_loop:
@@ -102,27 +128,37 @@ def _build_continuation_schedule(
     return sched[:max_loop]
 
 
+# =============================================================================
+# === UNIFIED TOPOLOGY OPTIMIZER DRIVER ===
+# =============================================================================
+
+
 class TopologyOptimizer:
     """Unified deterministic & robust finite-strain topology optimization driver."""
 
     def __init__(self, mesh: FEMesh, config: ProblemConfig) -> None:
+        """Initialize reference Q4 element, UQ KL basis, density filter H, and symmetry operator."""
         self.mesh = mesh
         self.config = config
+
+        # --- Sub-step 1: Precompute reference Q4 element shape derivatives & linear stiffness ---
         self.elem = build_element_data(
             mesh.coords[mesh.conn[0]],
             thickness=config.section.thickness,
             nu=config.material.nu,
             intp=config.section.intp,
         )
+
+        # --- Sub-step 2: Build stochastic random-field KL decompositions & load perturbation vectors ---
         self.uq_data: UQData = prepare_uq_data(mesh, config.material, config.uq)
 
-        # Fixed solid (non-design) elements mask
+        # --- Sub-step 3: Build boolean masks separating fixed solid (non-design) & design elements ---
         self.solid_mask = np.zeros(mesh.nele, dtype=bool)
         if config.opt.solid_elements is not None and len(config.opt.solid_elements) > 0:
             self.solid_mask[np.asarray(config.opt.solid_elements, dtype=np.int32)] = True
         self.design_mask = ~self.solid_mask
 
-        # Density filter matrix H
+        # --- Sub-step 4: Assemble sparse conic density filter matrix H ---
         if config.opt.filter_enabled and config.opt.filter_radius > 0.0:
             active = (
                 None
@@ -138,7 +174,7 @@ class TopologyOptimizer:
         else:
             self.H = None
 
-        # Symmetry operator
+        # --- Sub-step 5: Build geometrical symmetry reduction/expansion operator ---
         self.symm: Optional[SymmetryOperator] = None
         if config.opt.symmetry_enabled and config.opt.symmetry_type > 0:
             self.symm = SymmetryOperator.create(
@@ -148,6 +184,8 @@ class TopologyOptimizer:
     def _apply_filter_and_projection(
         self, x_design: np.ndarray, proj_active: bool, beta_proj: float
     ):
+        """Map raw design variables x -> filtered x_filt -> physical density x_phys (and drho/dx_filt)."""
+        # --- Sub-step: Enforce fixed solid elements and apply linear density filter H ---
         x_eff = x_design.copy()
         if np.any(self.solid_mask):
             x_eff[self.solid_mask] = 1.0
@@ -160,6 +198,7 @@ class TopologyOptimizer:
         if np.any(self.solid_mask):
             x_filt[self.solid_mask] = 1.0
 
+        # --- Sub-step: Select effective Heaviside cutoff eta_eff and apply smooth projection ---
         # When geometric uncertainty is active, both FEA/UQ (at xi=0, Eq. 21) and the volume
         # constraint use the nominal cutoff eta0 = 0.5*(lb + ub) (matching MATLAB OPTIMIZATION_*.m
         # and Paper Fig. 20b). Otherwise use opt.eta (default 0.5).
@@ -175,6 +214,7 @@ class TopologyOptimizer:
             x_phys = x_filt.copy()
             drho_dfilt = np.ones_like(x_filt)
 
+        # Keep fixed solid non-design elements locked at density 1.0 with zero derivative
         if np.any(self.solid_mask):
             x_phys[self.solid_mask] = 1.0
             drho_dfilt[self.solid_mask] = 0.0
@@ -189,6 +229,7 @@ class TopologyOptimizer:
         log_path: Optional[str | Path] = None,
         log_fea_every: int = 1,
     ) -> OptimizationResult:
+        """Execute the full topology optimization loop until convergence or max_loop."""
         t0 = time.perf_counter()
         cfg = self.config
         opt = cfg.opt
@@ -197,6 +238,9 @@ class TopologyOptimizer:
         max_loop = opt.max_loop
         is_robust = cfg.uq.any_active
 
+        # =====================================================================
+        # --- Section 1: Build SIMP Continuation & Heaviside Projection Schedules ---
+        # =====================================================================
         # Continuation schedules (0-indexed for loop = 1..max_loop)
         if opt.continuation_enabled:
             pE_sched = _build_continuation_schedule(
@@ -224,7 +268,9 @@ class TopologyOptimizer:
                 f"(projection activates at iter {proj_start_iter}: beta {opt.beta_ini:.2f} -> {opt.beta_final:.2f})."
             )
 
-        # Initialize design variables
+        # =====================================================================
+        # --- Section 2: Initialize Design Variables, MMA Bounds & Volume Gradient ---
+        # =====================================================================
         x = np.full(nele, opt.volfrac, dtype=np.float64)
         if np.any(self.solid_mask):
             x[self.solid_mask] = 1.0
@@ -242,10 +288,12 @@ class TopologyOptimizer:
         low = xmin.copy()
         upp = xmax.copy()
 
-        # Volume constraint sensitivity w.r.t. x_phys
+        # Constant volume constraint gradient df1/dx_phys = 1 / (nele * volfrac)
         dv = np.full(nele, 1.0 / (nele * opt.volfrac), dtype=np.float64)
 
-        # HDF5 / XDMF writer
+        # =====================================================================
+        # --- Section 3: Initialize HDF5/XDMF Writer, Live Logger & History Buffers ---
+        # =====================================================================
         writer: Optional[HDF5XDMFWriter] = None
         if output_prefix is not None:
             writer = HDF5XDMFWriter(output_prefix, self.mesh, cfg, self.uq_data)
@@ -281,7 +329,7 @@ class TopologyOptimizer:
                 output_prefix=output_prefix,
             )
 
-        # History storage
+        # Scalar per-iteration convergence history storage
         hist: Dict[str, List[float]] = {
             "iteration": [],
             "objective": [],
@@ -299,6 +347,7 @@ class TopologyOptimizer:
         }
 
         def record(it_num, ev_res, x_d, x_f, x_p, x_v, pE_v, pEL_v, beta_v, ch_x, ch_f, dt_v):
+            """Append iteration metrics to history arrays and write periodic HDF5 snapshots."""
             hist["iteration"].append(float(it_num))
             hist["objective"].append(ev_res.objective)
             hist["mean_compliance"].append(ev_res.mean_f)
@@ -322,8 +371,13 @@ class TopologyOptimizer:
                     ev_res.fea.eleEnergy, ev_res.fea.eleP, ev_res.df0_dxPhys,
                 )
 
+        # =====================================================================
+        # --- Section 4: Optional UQ Continuation Stabilization (Snap-Through Guard) ---
+        # =====================================================================
         stop_reason = f"Reached max_loop ({max_loop})"
-        # Optional UQ continuation stabilization (for severe snap-through transitions when target alpha=0)
+        # Temporarily elevates alpha and/or load std during early continuation for severe
+        # snap-through bifurcations (e.g., Clamped Beam RD-7 with target alpha = 0),
+        # then restores exact target UQ parameters after alpha_conti_switch_iter.
         target_alpha = float(cfg.uq.alpha)
         base_load_chol = self.uq_data.load_chol.copy()
         base_g_ext1_load = self.uq_data.g_ext1[:, : self.uq_data.m1].copy() if self.uq_data.m1 > 0 else None
@@ -350,7 +404,9 @@ class TopologyOptimizer:
                 )
 
         try:
-            # Evaluate initial design (iteration 1)
+            # =================================================================
+            # --- Section 5: Initial Design Evaluation (Iteration 1) ---
+            # =================================================================
             t_it = time.perf_counter()
             proj_active_init = bool(proj_active_sched[0])
             beta_init = float(beta_sched[0]) if proj_active_init else 0.0
@@ -376,6 +432,7 @@ class TopologyOptimizer:
                     log_fn=(logger.write_line if log_fea_1 else None),
                 )
 
+            # Fix objective normalization factor f0_scale = 1 / |f0(iter=1)| for MMA stability
             f0 = ev.objective
             df0_phys = ev.df0_dxPhys
             f0_scale = 1.0 / max(abs(f0), 1e-12)
@@ -401,7 +458,11 @@ class TopologyOptimizer:
             f0_scaled_prev = f0_scale * f0
             c_prev_used = float(ev.fea.c_vec[0])
 
+            # =================================================================
+            # --- Section 6: Main Topology Optimization Loop (Iterations 2..max_loop) ---
+            # =================================================================
             for loop in range(2, max_loop + 1):
+                # Check outer stopping criteria on objective and design-variable changes
                 if change_f <= opt.tol_f and change_x <= opt.tol_x:
                     stop_reason = (
                         f"Converged (tolf={change_f:.3e} <= {opt.tol_f:.2e}, "
@@ -410,26 +471,28 @@ class TopologyOptimizer:
                     break
                 t_it = time.perf_counter()
 
-                # Chain rule for current sensitivities w.r.t. design variable x
+                # --- Sub-step 6a: Apply chain rule through Heaviside projection and density filter ---
                 f0_scaled = f0_scale * f0
                 df0 = f0_scale * df0_phys.copy()
                 fi = np.array([float(np.sum(x_vol)) / (nele * opt.volfrac) - 1.0], dtype=np.float64)
                 dfi = dv.copy()
 
-                # Projection chain rule
+                # Projection chain rule: d(.)/dx_filt = d(.)/dx_phys * dx_phys/dx_filt
                 df0 = df0 * drho_dfilt
                 dfi = dfi * dvol_dfilt
 
-                # Density filter chain rule
+                # Density filter chain rule: d(.)/dx = H^T * d(.)/dx_filt
                 if self.H is not None:
                     df0 = self.H.T @ df0
                     dfi = self.H.T @ dfi
 
+                # Zero out sensitivities on fixed solid non-design elements
                 if np.any(self.solid_mask):
                     df0[self.solid_mask] = 0.0
                     dfi[self.solid_mask] = 0.0
 
-                # MMA update (pass only active design variables to avoid xmin==xmax==1 division by zero)
+                # --- Sub-step 6b: MMA design update (in reduced symmetry subspace if symmetry is enabled) ---
+                # Pass only active design variables to avoid xmin == xmax == 1 division by zero.
                 if self.symm is not None:
                     x_s = self.symm.forward_vars(x)
                     xmin_s = self.symm.forward_vars(xmin)
@@ -482,7 +545,7 @@ class TopologyOptimizer:
                 xold1 = x
                 x = xmma
 
-                # Continuation & projection parameters for this iteration
+                # --- Sub-step 6c: Advance UQ continuation, SIMP exponents (pE, pL), and projection beta ---
                 if uq_conti_active and loop > opt.alpha_conti_switch_iter:
                     cfg.uq.alpha = target_alpha
                     if self.uq_data.m1 > 0:
@@ -522,7 +585,9 @@ class TopologyOptimizer:
                 if logger is not None:
                     logger.write_iteration_banner(loop, max_loop, pE, pEL, beta_cur)
 
-                # Evaluate new design (pull back c towards c0 by 0.10 per iter for fast snap-through transitions)
+                # --- Sub-step 6d: Nonlinear FEA, 2nd-order UQ, and analytical adjoint sensitivity ---
+                # Warm-start LEI cutoff c by pulling back c_prev_used toward c0 by 0.10 per iter
+                # so transient snap-through designs converge rapidly without over-linearizing later iters.
                 c_try = max(mat.c0, c_prev_used - 0.10) if mat.interp_flag else mat.c0
                 if is_robust:
                     ev = evaluate_robust(
@@ -539,6 +604,7 @@ class TopologyOptimizer:
                     )
                 c_prev_used = float(ev.fea.c_vec[0])
 
+                # --- Sub-step 6e: Compute convergence norms, record history & stream logs ---
                 f0 = ev.objective
                 df0_phys = ev.df0_dxPhys
                 dx_vec = x - xold1
@@ -566,7 +632,10 @@ class TopologyOptimizer:
                         f"dx:{change_x:.2e} | c_upd:{ev.fea.num_c_updates} | {dt_it:.2f}s"
                     )
 
-            # Ensure final snapshot is always written
+            # =================================================================
+            # --- Section 7: Finalize HDF5/XDMF Archive, Write Log Footer & Return ---
+            # =================================================================
+            # Ensure final snapshot is always written even if final_it % save_interval != 0
             hist_np = {k: np.asarray(v, dtype=np.float64) for k, v in hist.items()}
             h5_path = None
             xmf_path = None
@@ -617,6 +686,7 @@ class TopologyOptimizer:
                 logger.write_line("=" * 88)
             raise
         finally:
+            # Always restore any temporarily scaled UQ parameters and close open file handles
             cfg.uq.alpha = target_alpha
             if self.uq_data.m1 > 0:
                 self.uq_data.load_chol = base_load_chol.copy()

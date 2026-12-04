@@ -1,4 +1,11 @@
-"""Batch runner for all three benchmark examples (Deterministic and Robust)."""
+"""Batch runner for all three 2D benchmark examples (Deterministic and Robust).
+
+Sequentially executes each benchmark script in its own Python subprocess using
+the active interpreter (``sys.executable``):
+  1. Compression Block (Deterministic & Robust RD-10)
+  2. Clamped Beam      (Deterministic & Robust RD-7)
+  3. Pinned Column     (Deterministic & Robust RD-2)
+"""
 
 from __future__ import annotations
 
@@ -7,6 +14,9 @@ import subprocess
 import sys
 import time
 
+# =============================================================================
+# === 1. BENCHMARK SUITE REGISTRY ===
+# =============================================================================
 EXAMPLES_DIR = Path(__file__).resolve().parent
 
 SCRIPTS = [
@@ -19,9 +29,16 @@ SCRIPTS = [
 ]
 
 
+# =============================================================================
+# === 2. SEQUENTIAL BATCH EXECUTION DRIVER ===
+# =============================================================================
+
+
 def main() -> None:
+    """Execute all registered benchmark examples sequentially and report total wall time."""
     t0 = time.perf_counter()
     for label, script in SCRIPTS:
+        # Print benchmark banner and launch isolated subprocess (abort immediately on error)
         print("=" * 72)
         print(label)
         print("=" * 72)

@@ -25,10 +25,18 @@ if TYPE_CHECKING:
     from .uq_sensitivity import EvaluationResult
 
 
+# =============================================================================
+# === REAL-TIME CONVERGENCE & STATISTICS LOGGER ===
+# =============================================================================
+
+
 class OptimizationLogger:
     """Line-buffered file logger for real-time FEM and optimization monitoring."""
 
+    # --- Sub-step: File Lifecycle & Context Manager ---
+
     def __init__(self, log_path: str | Path) -> None:
+        """Open a line-buffered UTF-8 log file, creating parent directories if needed."""
         self.path = Path(log_path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._fp: Optional[TextIO] = self.path.open("w", encoding="utf-8", buffering=1)
@@ -41,6 +49,7 @@ class OptimizationLogger:
         self._fp.flush()
 
     def close(self) -> None:
+        """Flush and close the underlying log file stream."""
         if self._fp is not None and not self._fp.closed:
             self._fp.flush()
             self._fp.close()
@@ -57,6 +66,8 @@ class OptimizationLogger:
             self.write_line("=" * 88)
         self.close()
 
+    # --- Sub-step: Run Header (Full Problem, Mesh, Material, UQ, Solver & MMA Summary) ---
+
     def write_header(
         self,
         mesh: "FEMesh",
@@ -65,6 +76,8 @@ class OptimizationLogger:
         solid_count: int = 0,
         output_prefix: Optional[str | Path] = None,
     ) -> None:
+        """Write a structured run header summarizing all model, UQ, solver, and MMA settings."""
+        # Extract config sections and human-readable labels
         mat = cfg.material
         sec = cfg.section
         sol = cfg.solver
@@ -77,6 +90,7 @@ class OptimizationLogger:
         norm_type = "Residual Force Norm ||R||_2" if sol.tol_rforce else "Energy Norm |du^T R|"
         scheme_name = "Fixed Load Steps" if sol.scheme_type == 1 else "Adaptive Load Control"
 
+        # Case metadata banner
         self.write_line("=" * 88)
         self.write_line("  FINITE-STRAIN ROBUST TOPOLOGY OPTIMIZATION (RTO) — RUN LOG")
         self.write_line("=" * 88)
@@ -87,6 +101,8 @@ class OptimizationLogger:
             self.write_line(f"  Output Prefix   : {Path(output_prefix).resolve()}")
         self.write_line(f"  Log File        : {self.path.resolve()}")
         self.write_line("-" * 88)
+
+        # Mesh, section, material, and nonlinear solver summary
         self.write_line("  [Mesh & Section]")
         self.write_line(
             f"    Domain        : {Lx:.4g} x {Ly:.4g} mm | Thickness = {sec.thickness:.4g} mm | "
@@ -118,6 +134,8 @@ class OptimizationLogger:
             f"    Newton-Raphson: max_iter = {sol.max_iter}, tol_cr = {sol.tol_cr:.3e}, "
             f"criterion = {norm_type}"
         )
+
+        # Stochastic uncertainty quantification summary (if enabled)
         if uq.any_active:
             self.write_line("  [Uncertainty Quantification (2nd-Order Perturbation)]")
             self.write_line(
@@ -142,6 +160,8 @@ class OptimizationLogger:
                     f"(eta0={eta0_val:.3g}), lc = ({uq.geometric.lc[0]}, {uq.geometric.lc[1]}), "
                     f"m3 = {uq_data.m3}"
                 )
+
+        # Optimization, filter, continuation, projection, and MMA settings
         self.write_line("  [Optimization, Continuation, Projection & MMA]")
         self.write_line(
             f"    Target Vol    : {opt.volfrac:.4f} | Filter: enabled={opt.filter_enabled}, "
@@ -174,9 +194,12 @@ class OptimizationLogger:
         self.write_line("=" * 88)
         self.write_line("")
 
+    # --- Sub-step: Per-Iteration Banners, FEM Load-Step Summary & OPT Metrics ---
+
     def write_iteration_banner(
         self, loop: int, max_loop: int, pE: float, pEL: float, beta: float
     ) -> None:
+        """Print a visual divider marking the start of optimization iteration ``loop``."""
         self.write_line("=" * 88)
         self.write_line(
             f"OPTIMIZATION ITERATION {loop:4d} / {max_loop:4d}  "
@@ -225,7 +248,7 @@ class OptimizationLogger:
         dt_total: float,
         is_robust: bool,
     ) -> None:
-        """Write MATLAB-style optimization summary line."""
+        """Write MATLAB-style optimization summary line with objective, volume, and timings."""
         if is_robust:
             obj_part = (
                 f"f0.: {ev.objective:12.4f} "
@@ -245,6 +268,8 @@ class OptimizationLogger:
         )
         self.write_line("")
 
+    # --- Sub-step: Run Completion Footer ---
+
     def write_footer(
         self,
         total_iters: int,
@@ -256,6 +281,7 @@ class OptimizationLogger:
         h5_path: Optional[Path] = None,
         xmf_path: Optional[Path] = None,
     ) -> None:
+        """Write final summary block with total wall time, converged metrics, and output paths."""
         now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         self.write_line("=" * 88)
         self.write_line("  OPTIMIZATION COMPLETED")

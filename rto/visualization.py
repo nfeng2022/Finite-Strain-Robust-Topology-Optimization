@@ -1,4 +1,10 @@
-"""Visualization utilities: animated topology evolution GIFs & convergence plots from HDF5."""
+"""Visualization utilities: animated topology evolution GIFs & convergence plots from HDF5.
+
+Reads HDF5 archives produced by ``HDF5XDMFWriter`` and renders:
+  1. Single-run evolution GIFs (undeformed or warped finite-strain topology + live
+     objective/volume convergence history).
+  2. Side-by-side comparison GIFs contrasting Deterministic vs. Robust topology evolution.
+"""
 
 from __future__ import annotations
 
@@ -13,9 +19,19 @@ import numpy as np
 from PIL import Image
 
 
+# =============================================================================
+# === GRID RESHAPING HELPER ===
+# =============================================================================
+
+
 def _render_density_grid(density: np.ndarray, nelx: int, nely: int) -> np.ndarray:
     """Reshape element density vector (bottom-to-top, left-to-right) to image array (top-to-bottom)."""
     return density.reshape(nely, nelx)[::-1, :]
+
+
+# =============================================================================
+# === SINGLE-RUN TOPOLOGY EVOLUTION + CONVERGENCE HISTORY GIF ===
+# =============================================================================
 
 
 def generate_optimization_gif(
@@ -36,6 +52,7 @@ def generate_optimization_gif(
 
     frames = []
     with h5py.File(h5_path, "r") as f:
+        # --- Sub-step 1: Load mesh dimensions, scalar histories, and subsample snapshots ---
         nelx = int(f["mesh"].attrs["nelx"])
         nely = int(f["mesh"].attrs["nely"])
         nodes = f["mesh/nodes"][:, :2]
@@ -53,6 +70,7 @@ def generate_optimization_gif(
             idx = np.unique(np.append(idx, len(step_keys) - 1))
             step_keys = [step_keys[i] for i in idx]
 
+        # --- Sub-step 2: Select figure aspect ratio and axis limits from mesh geometry ---
         aspect = nelx / float(nely)
         if aspect >= 1.8:
             figsize = (10.8, 4.2)
@@ -68,6 +86,7 @@ def generate_optimization_gif(
         obj_ymax = float(np.max(obj_hist)) * 1.08
         vol_target = float(vol_hist[-1])
 
+        # --- Sub-step 3: Render each snapshot frame (left: density field, right: convergence curve) ---
         for key in step_keys:
             grp = f["steps"][key]
             it_val = int(grp.attrs["iteration"])
@@ -79,7 +98,7 @@ def generate_optimization_gif(
             )
             fig.patch.set_facecolor("white")
 
-            # Left panel: topology
+            # Left panel: undeformed image grid or finite-strain warped Q4 polygon mesh
             if show_deformed:
                 disp = grp["displacement"][:, :2]
                 pts = nodes + deform_scale * disp
@@ -116,7 +135,7 @@ def generate_optimization_gif(
                 fontsize=title_fs, fontweight="bold", pad=8,
             )
 
-            # Right panel: objective & volume convergence
+            # Right panel: dual-axis objective & volume fraction convergence curves
             mask = iters_hist <= it_val
             ax_conv.plot(
                 iters_hist[mask], obj_hist[mask], color="#1f4e79", lw=2.0, label="Objective"
@@ -144,6 +163,7 @@ def generate_optimization_gif(
             ax_vol.tick_params(axis="y", labelcolor="#c0392b", labelsize=8.5)
             ax_conv.set_title("Convergence History", fontsize=10.5, fontweight="bold", pad=8)
 
+            # Rasterize figure canvas into quantized PIL palette frame
             fig.tight_layout(pad=1.2)
             fig.canvas.draw()
             rgba = np.asarray(fig.canvas.buffer_rgba())
@@ -151,7 +171,7 @@ def generate_optimization_gif(
             frames.append(img_rgb.quantize(colors=96, method=Image.Quantize.MEDIANCUT, dither=Image.Dither.NONE))
             plt.close(fig)
 
-    # Pause slightly longer on the final converged design
+    # --- Sub-step 4: Encode animated GIF with an extended pause on the converged design ---
     durations = [int(1000 / fps)] * len(frames)
     if durations:
         durations[-1] = 2200
@@ -165,6 +185,11 @@ def generate_optimization_gif(
         optimize=True,
     )
     return gif_path
+
+
+# =============================================================================
+# === SIDE-BY-SIDE DETERMINISTIC VS. ROBUST COMPARISON GIF ===
+# =============================================================================
 
 
 def generate_comparison_gif(
@@ -186,6 +211,7 @@ def generate_comparison_gif(
 
     frames = []
     with h5py.File(det_h5, "r") as fd, h5py.File(rob_h5, "r") as fr:
+        # --- Sub-step 1: Synchronize snapshot timelines across both HDF5 archives ---
         nelx_d, nely_d = int(fd["mesh"].attrs["nelx"]), int(fd["mesh"].attrs["nely"])
         nelx_r, nely_r = int(fr["mesh"].attrs["nelx"]), int(fr["mesh"].attrs["nely"])
 
@@ -208,6 +234,7 @@ def generate_comparison_gif(
         else:
             figsize = (9.4, 4.9)
 
+        # --- Sub-step 2: Render paired Deterministic (left) and Robust (right) frames ---
         for k in range(n_frames):
             gd = fd["steps"][keys_d[idx_d[k]]]
             gr = fr["steps"][keys_r[idx_r[k]]]
@@ -244,6 +271,7 @@ def generate_comparison_gif(
             frames.append(img_rgb.quantize(colors=96, method=Image.Quantize.MEDIANCUT, dither=Image.Dither.NONE))
             plt.close(fig)
 
+    # --- Sub-step 3: Save looping comparison GIF with extended hold on final designs ---
     durations = [int(1000 / fps)] * len(frames)
     if durations:
         durations[-1] = 2400

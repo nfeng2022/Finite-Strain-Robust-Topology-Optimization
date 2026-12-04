@@ -1,9 +1,14 @@
 """Main Script — Clamped Beam Robust Finite-Strain Topology Optimization.
 
-Loads all model, mesh, UQ, solver, and optimization parameters from:
-    ../model_property_cards/robust_property_card.py
-Saves HDF5 (.h5) and ParaView XDMF (.xmf) outputs to:
-    ../results/robust/
+Workflow:
+  1. Load all model, mesh, UQ (Load + Material, RD-7 / Fig. A9a), solver, and
+     optimization parameters from:
+         ../model_property_cards/robust_property_card.py
+  2. Run ``TopologyOptimizer`` and save HDF5 (.h5), ParaView XDMF (.xmf), and
+     live convergence log (.log) outputs to:
+         ../results/robust/
+  3. Generate the animated robust evolution GIF, plus a side-by-side comparison
+     GIF and static summary PNG if the deterministic HDF5 archive exists.
 """
 
 from __future__ import annotations
@@ -12,6 +17,10 @@ import argparse
 from pathlib import Path
 import sys
 
+# =============================================================================
+# === 1. PYTHON PATH SETUP & IMPORTS ===
+# =============================================================================
+# Ensure repository root and model_property_cards are importable when executed directly
 REPO_ROOT = Path(__file__).resolve().parents[3]
 EXAMPLE_DIR = Path(__file__).resolve().parents[1]
 for p in (str(REPO_ROOT), str(EXAMPLE_DIR / "model_property_cards")):
@@ -23,20 +32,31 @@ from rto.optimizer import TopologyOptimizer
 from rto.visualization import generate_comparison_gif, generate_optimization_gif
 
 
+# =============================================================================
+# === 2. MAIN ROBUST OPTIMIZATION & POST-PROCESSING PIPELINE ===
+# =============================================================================
+
+
 def main(
     mesh_file: str | Path | None = None,
     max_loop: int | None = None,
     save_interval: int | None = None,
     print_every: int = 10,
 ):
+    """Build robust clamped-beam problem, run optimization, and export figures/animations."""
+    # --- Sub-step 1: Load FEAP mesh & build robust ProblemConfig from robust_property_card ---
     mesh, cfg = card.build_problem(
         mesh_file=mesh_file, max_loop=max_loop, save_interval=save_interval
     )
+
+    # --- Sub-step 2: Execute robust finite-strain topology optimization (2nd-order UQ + adjoint) ---
     card.RESULTS_DIR.mkdir(parents=True, exist_ok=True)
     res = TopologyOptimizer(mesh, cfg).run(
         output_prefix=card.RESULTS_DIR / card.CASE_NAME,
         print_every=print_every,
     )
+
+    # --- Sub-step 3: Export robust evolution GIF, Det-vs-Robust comparison GIF, and summary PNG ---
     generate_optimization_gif(
         res.h5_path,
         card.ANIM_DIR / "clamped_beam_rd7_figA9a_robust.gif",
@@ -62,6 +82,11 @@ def main(
     return res
 
 
+# =============================================================================
+# === 3. STATIC SIDE-BY-SIDE COMPARISON FIGURE HELPER ===
+# =============================================================================
+
+
 def _save_summary_png(det_h5: Path, rob_h5: Path, out_png: Path) -> None:
     """Save static side-by-side final-design comparison PNG."""
     import h5py
@@ -69,6 +94,7 @@ def _save_summary_png(det_h5: Path, rob_h5: Path, out_png: Path) -> None:
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
 
+    # --- Sub-step 1: Read converged final density fields & metrics from both HDF5 files ---
     with h5py.File(det_h5, "r") as fd, h5py.File(rob_h5, "r") as fr:
         d_keys = sorted(fd["steps"].keys())
         r_keys = sorted(fr["steps"].keys())
@@ -81,6 +107,7 @@ def _save_summary_png(det_h5: Path, rob_h5: Path, out_png: Path) -> None:
         r_obj = float(fr["history/objective"][-1])
         r_std = float(fr["history/std_compliance"][-1])
 
+    # --- Sub-step 2: Render two-panel comparison figure and save PNG ---
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(12.5, 2.9))
     ax1.imshow(d_rho, origin="lower", cmap="coolwarm", vmin=0.0, vmax=1.0, aspect="equal")
     ax1.set_title(f"Deterministic (Fig. 33b)\nf0={d_f0:.1f}, vol={d_vol:.4f}", fontsize=11)
@@ -97,6 +124,10 @@ def _save_summary_png(det_h5: Path, rob_h5: Path, out_png: Path) -> None:
     plt.savefig(out_png, dpi=150, bbox_inches="tight")
     plt.close(fig)
 
+
+# =============================================================================
+# === 4. COMMAND-LINE INTERFACE (OPTIONAL PARAMETER OVERRIDES) ===
+# =============================================================================
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Run Clamped Beam Robust TO")

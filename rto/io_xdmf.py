@@ -1,4 +1,12 @@
-"""HDF5 (.h5) analysis data writer and ParaView XDMF (.xmf) temporal visualization exporter."""
+"""HDF5 (.h5) analysis data writer and ParaView XDMF (.xmf) temporal visualization exporter.
+
+HDF5 group layout created by ``HDF5XDMFWriter``:
+  - ``/mesh``    : static 3D nodal coordinates (z=0), Q4 connectivity, element centroids
+  - ``/config``  : serialized JSON copy of ProblemConfig for full reproducibility
+  - ``/uq``      : (robust runs) KL eigenvalues, eigenvectors, and nominal fields
+  - ``/steps``   : per-snapshot cell/nodal fields (density, displacement, stress, energy, sensitivity)
+  - ``/history`` : full per-iteration scalar convergence arrays
+"""
 
 from __future__ import annotations
 
@@ -12,6 +20,11 @@ import numpy as np
 from .config import ProblemConfig
 from .mesh import FEMesh
 from .random_field import UQData
+
+
+# =============================================================================
+# === HDF5 ARCHIVE & PARAVIEW XDMF WRITER ===
+# =============================================================================
 
 
 class HDF5XDMFWriter:
@@ -32,6 +45,8 @@ class HDF5XDMFWriter:
         config: ProblemConfig,
         uq_data: Optional[UQData] = None,
     ) -> None:
+        """Create HDF5 file and write static mesh, problem configuration, and UQ KL metadata."""
+        # --- Sub-step 1: Resolve output file paths and create HDF5 container ---
         self.prefix = Path(output_prefix)
         self.prefix.parent.mkdir(parents=True, exist_ok=True)
         self.h5_path = self.prefix.with_suffix(".h5")
@@ -42,7 +57,7 @@ class HDF5XDMFWriter:
         self.snapshot_iters: List[int] = []
         self._h5 = h5py.File(self.h5_path, "w")
 
-        # Write static mesh geometry (3D XYZ with z=0 for ParaView) & Q4 connectivity
+        # --- Sub-step 2: Write static mesh geometry (3D XYZ with z=0 for ParaView) & Q4 connectivity ---
         grp_mesh = self._h5.create_group("mesh")
         nodes_3d = np.zeros((mesh.nnodes, 3), dtype=np.float64)
         nodes_3d[:, :2] = mesh.coords
@@ -54,14 +69,14 @@ class HDF5XDMFWriter:
         grp_mesh.attrs["nelx"] = mesh.nelx
         grp_mesh.attrs["nely"] = mesh.nely
 
-        # Write serialized configuration metadata
+        # --- Sub-step 3: Store serialized configuration metadata for reproducibility ---
         grp_cfg = self._h5.create_group("config")
         grp_cfg.attrs["name"] = config.name
         grp_cfg.attrs["config_json"] = json.dumps(
             asdict(config), default=lambda o: o.tolist() if isinstance(o, np.ndarray) else str(o)
         )
 
-        # Write UQ KL modes if robust
+        # --- Sub-step 4: Store UQ Karhunen-Loeve modes & nominal random fields (robust runs only) ---
         if uq_data is not None and config.uq.any_active:
             grp_uq = self._h5.create_group("uq")
             grp_uq.attrs["m"] = uq_data.m
@@ -92,21 +107,24 @@ class HDF5XDMFWriter:
         eleP: np.ndarray,
         sensitivity: np.ndarray,
     ) -> None:
-        """Write one optimization iteration snapshot to HDF5."""
+        """Write one optimization iteration snapshot (densities, displacement, stress, energy, sensitivity)."""
+        # --- Sub-step: Create/overwrite iteration subgroup /steps/iter_XXXX ---
         tag = f"iter_{iteration:04d}"
         if tag in self._steps_grp:
             del self._steps_grp[tag]
         grp = self._steps_grp.create_group(tag)
         grp.attrs["iteration"] = int(iteration)
 
-        # Nodal displacement vector (nnodes, 3) for ParaView Warp By Vector
+        # --- Sub-step: Reshape 2D displacement to 3D vector & compute element PK1 stress norm ---
+        # Nodal displacement vector (nnodes, 3) with u_z = 0 for ParaView Warp By Vector
         disp_3d = np.zeros((self.mesh.nnodes, 3), dtype=np.float64)
         disp_3d[:, 0] = u[0::2]
         disp_3d[:, 1] = u[1::2]
 
-        # Element-averaged 1st PK Frobenius stress norm
+        # Element-averaged 1st Piola-Kirchhoff Frobenius stress norm ||P||_F
         pk1_norm = np.sqrt(np.mean(np.sum(eleP ** 2, axis=2), axis=1))
 
+        # --- Sub-step: Write gzip-compressed datasets and flush to disk ---
         grp.create_dataset("x_design", data=x_design.astype(np.float64), compression="gzip")
         grp.create_dataset("x_filtered", data=x_filtered.astype(np.float64), compression="gzip")
         grp.create_dataset("density", data=density.astype(np.float64), compression="gzip")
@@ -120,7 +138,7 @@ class HDF5XDMFWriter:
         self._h5.flush()
 
     def write_history(self, history: dict) -> None:
-        """Store full iteration-by-iteration optimization history arrays in /history."""
+        """Store full iteration-by-iteration scalar optimization history arrays in /history."""
         if "history" in self._h5:
             del self._h5["history"]
         grp = self._h5.create_group("history")
@@ -134,6 +152,7 @@ class HDF5XDMFWriter:
         nnodes = self.mesh.nnodes
         nele = self.mesh.nele
 
+        # --- Sub-step: XML header and temporal Grid collection wrapper ---
         lines = [
             '<?xml version="1.0" ?>',
             '<!DOCTYPE Xdmf SYSTEM "Xdmf.dtd" []>',
@@ -142,6 +161,7 @@ class HDF5XDMFWriter:
             '    <Grid Name="TopologyOptimization" GridType="Collection" CollectionType="Temporal">',
         ]
 
+        # --- Sub-step: Emit one Uniform Q4 Grid entry per recorded iteration snapshot ---
         for it in sorted(self.snapshot_iters):
             tag = f"iter_{it:04d}"
             lines.extend([
@@ -195,6 +215,7 @@ class HDF5XDMFWriter:
                 "      </Grid>",
             ])
 
+        # --- Sub-step: Close XML tags and write .xmf file ---
         lines.extend([
             "    </Grid>",
             "  </Domain>",
@@ -203,5 +224,6 @@ class HDF5XDMFWriter:
         self.xmf_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
     def close(self) -> None:
+        """Finalize XDMF index file and close the underlying HDF5 handle."""
         self.write_xdmf()
         self._h5.close()

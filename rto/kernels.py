@@ -5,6 +5,16 @@ All 2D tensors use the column-major 4-component convention matching MATLAB Bm/P/
     idx 1 -> (1, 0) [21]
     idx 2 -> (0, 1) [12]
     idx 3 -> (1, 1) [22]
+
+Module Organization:
+    1. Scalar helpers          : Overflow-safe energy-interpolation Heaviside & SIMP power derivatives
+    2. Hyperelasticity         : Plane-strain Neo-Hookean P, A4 (dP/dF), A6 (d^2P/dF^2), A8 (d^3P/dF^3)
+    3. Nonlinear FEA assembly  : Parallel element loop for F_int, K_T, Gauss states, and distortion check
+    4. Deterministic adjoint   : Direct element-wise dR/dxPhys^T @ lambda contraction
+    5. Stochastic scalar chain : 1st/2nd-order xi-derivatives and mixed (xi, xPhys) derivatives
+    6. Forward UQ assembly     : 1st-order (g_int1) and 2nd-order (g_int2) perturbation RHS kernels
+    7. Robust adjoint assembly : Contractions of R_kl^[2] with mu_kl and R_k^[1] with lambda_k
+    8. Global scatter helpers  : Element-to-global DOF vector/matrix assembly
 """
 
 from __future__ import annotations
@@ -15,12 +25,17 @@ from numba import njit, prange
 
 
 # =============================================================================
-# Scalar helper functions (overflow-safe Heaviside & singularity-safe powers)
+# === 1. SCALAR HELPER FUNCTIONS (OVERFLOW-SAFE HEAVISIDE & SIMP POWERS) ===
 # =============================================================================
 
 @njit(cache=True)
 def heaviside_gamma_derivs(x: float, c: float, beta: float):
-    """Return (gamma, dgamma/dx, d2gamma/dx2, d3gamma/dx3) without overflow."""
+    """Return ``(gamma, dgamma/dx, d2gamma/dx2, d3gamma/dx3)`` without floating-point overflow.
+
+    Evaluates the logistic energy-interpolation weight ``gamma(x) = 1 / (1 + exp(-beta*(x - c)))``
+    and its first three derivatives with respect to physical density ``x``.
+    """
+    # --- Evaluate sigmoid stably using sign-split exponential ---
     z = beta * (x - c)
     if z >= 0.0:
         ez = math.exp(-z)
@@ -28,6 +43,8 @@ def heaviside_gamma_derivs(x: float, c: float, beta: float):
     else:
         ez = math.exp(z)
         s = ez / (1.0 + ez)
+
+    # --- Analytical 1st, 2nd, and 3rd derivatives via polynomial identities in s ---
     om = 1.0 - s
     s1 = beta * s * om
     s2 = beta * beta * s * om * (1.0 - 2.0 * s)
@@ -37,6 +54,7 @@ def heaviside_gamma_derivs(x: float, c: float, beta: float):
 
 @njit(cache=True)
 def pow_d0(x: float, p: float) -> float:
+    """Singularity-safe 0th derivative x^p (returns 1 for p=0, 0 for x<=0)."""
     if p == 0.0:
         return 1.0
     if x <= 0.0:
@@ -46,6 +64,7 @@ def pow_d0(x: float, p: float) -> float:
 
 @njit(cache=True)
 def pow_d1(x: float, p: float) -> float:
+    """Singularity-safe 1st derivative d(x^p)/dx = p * x^(p-1)."""
     if p == 0.0:
         return 0.0
     if p == 1.0:
@@ -57,6 +76,7 @@ def pow_d1(x: float, p: float) -> float:
 
 @njit(cache=True)
 def pow_d2(x: float, p: float) -> float:
+    """Singularity-safe 2nd derivative d^2(x^p)/dx^2 = p*(p-1)*x^(p-2)."""
     if p == 0.0 or p == 1.0:
         return 0.0
     if p == 2.0:
@@ -68,6 +88,7 @@ def pow_d2(x: float, p: float) -> float:
 
 @njit(cache=True)
 def pow_d3(x: float, p: float) -> float:
+    """Singularity-safe 3rd derivative d^3(x^p)/dx^3 = p*(p-1)*(p-2)*x^(p-3)."""
     if p == 0.0 or p == 1.0 or p == 2.0:
         return 0.0
     if p == 3.0:
@@ -78,17 +99,18 @@ def pow_d3(x: float, p: float) -> float:
 
 
 # =============================================================================
-# Regularized Neo-Hookean Constitutive Derivatives (Appendix B of paper)
+# === 2. REGULARIZED NEO-HOOKEAN CONSTITUTIVE DERIVATIVES (APPENDIX B) ===
 # =============================================================================
 
 @njit(cache=True)
 def neo_hookean_P_A4(F00: float, F10: float, F01: float, F11: float, E: float, nu: float):
-    """Compute 1st PK stress P (4,), tangent A4 (4,4), and stored energy psi.
+    """Compute 1st PK stress P (4,), 4th-order tangent A4 (4,4), and stored energy psi.
 
-    Plane strain regularized Neo-Hookean model:
+    Plane strain regularized Neo-Hookean model (Paper Eq. 11 & Appendix B):
         psi(C) = 0.5 * kappa * (J - 1)^2 + 0.5 * mu * (J^(-2/3) * tr(C) - 3)
     with F33 = 1, tr(C) = F00^2 + F10^2 + F01^2 + F11^2 + 1.
     """
+    # --- Step 1: Lame/bulk moduli and deformation gradient invariants (J, F^{-1}, I_1) ---
     mu = E / (2.0 * (1.0 + nu))
     kb = E / (3.0 * (1.0 - 2.0 * nu))
 
@@ -110,7 +132,7 @@ def neo_hookean_P_A4(F00: float, F10: float, F01: float, F11: float, E: float, n
     Jm23 = J ** (-2.0 / 3.0)
     c0 = mu * Jm23
 
-    # Stored energy
+    # --- Step 2: Stored strain energy density psi and 1st Piola-Kirchhoff stress P ---
     psi = 0.5 * kb * (J - 1.0) * (J - 1.0) + 0.5 * (c0 * I1 - 3.0 * mu)
 
     # First PK stress P = (kb*J*(J-1) - c0*I1/3) * F^{-T} + c0 * F
@@ -121,7 +143,7 @@ def neo_hookean_P_A4(F00: float, F10: float, F01: float, F11: float, E: float, n
     P[2] = p_coef * Fit2 + c0 * F01
     P[3] = p_coef * Fit3 + c0 * F11
 
-    # Material tangent A4 (Eq. B2):
+    # --- Step 3: First elasticity tensor A4 = dP/dF (Paper Eq. B2) ---
     # A4_{ijkl} = alpha1 * (-Fi_{jk} * Fi_{li}) + alpha2 * Fit_{ij} * Fit_{kl}
     #           + alpha3 * (Fit_{ij} * F_{kl} + F_{ij} * Fit_{kl}) + c0 * d_{ik} * d_{jl}
     alpha1 = kb * (J * J - J) - (1.0 / 3.0) * c0 * I1
@@ -171,7 +193,12 @@ def neo_hookean_P_A4(F00: float, F10: float, F01: float, F11: float, E: float, n
 
 @njit(cache=True)
 def neo_hookean_A6(F00: float, F10: float, F01: float, F11: float, E: float, nu: float):
-    """Compute 6th-order tensor A6 = d^2 P / (dF dF) in shape (4, 4, 4) (Eq. B3)."""
+    """Compute 6th-order hyperelasticity tensor A6 = d^2 P / (dF dF) in shape (4, 4, 4) (Paper Eq. B3).
+
+    Required by 2nd-order forward UQ perturbation (``assemble_uq2_kernel``) and
+    1st/2nd-order robust adjoint sensitivity kernels.
+    """
+    # --- Step 1: Elastic moduli, invariants, and scalar coefficients a1..a5 ---
     mu = E / (2.0 * (1.0 + nu))
     kb = E / (3.0 * (1.0 - 2.0 * nu))
 
@@ -187,6 +214,7 @@ def neo_hookean_A6(F00: float, F10: float, F01: float, F11: float, E: float, nu:
     a4 = -(2.0 / 3.0) * c0
     a5 = (4.0 / 9.0) * c0
 
+    # --- Step 2: Populate 2x2 matrices F, F^{-1}, and F^{-T} ---
     F = np.empty((2, 2), dtype=np.float64)
     F[0, 0] = F00
     F[1, 0] = F10
@@ -205,6 +233,7 @@ def neo_hookean_A6(F00: float, F10: float, F01: float, F11: float, E: float, nu:
     Fit[1, 0] = Fi[0, 1]
     Fit[1, 1] = Fi[1, 1]
 
+    # --- Step 3: Evaluate all 4x4x4 components of A6_{ijklmn} (Paper Eq. B3) ---
     ii = (0, 1, 0, 1)
     jj = (0, 0, 1, 1)
 
@@ -262,7 +291,12 @@ def neo_hookean_A6(F00: float, F10: float, F01: float, F11: float, E: float, nu:
 
 @njit(cache=True)
 def neo_hookean_A8(F00: float, F10: float, F01: float, F11: float, E: float, nu: float):
-    """Compute 8th-order tensor A8 = d^3 P / (dF dF dF) in shape (4, 4, 4, 4) (Eq. B4)."""
+    """Compute 8th-order hyperelasticity tensor A8 = d^3 P / (dF dF dF) in shape (4, 4, 4, 4) (Paper Eq. B4).
+
+    Required exclusively by the 2nd-order robust adjoint sensitivity kernel
+    (``assemble_adjoint_uq1_kernel``) when differentiating the 2nd-order residual R_kl^[2].
+    """
+    # --- Step 1: Elastic moduli, invariants, and scalar coefficients b1..b7 ---
     mu = E / (2.0 * (1.0 + nu))
     kb = E / (3.0 * (1.0 - 2.0 * nu))
 
@@ -280,6 +314,7 @@ def neo_hookean_A8(F00: float, F10: float, F01: float, F11: float, E: float, nu:
     b6 = -(8.0 / 27.0) * c0
     b7 = kb * (8.0 * J * J - J) + (8.0 / 81.0) * c0 * I1
 
+    # --- Step 2: Populate 2x2 matrices F, F^{-1}, and F^{-T} ---
     F = np.empty((2, 2), dtype=np.float64)
     F[0, 0] = F00
     F[1, 0] = F10
@@ -298,6 +333,7 @@ def neo_hookean_A8(F00: float, F10: float, F01: float, F11: float, E: float, nu:
     Fit[1, 0] = Fi[0, 1]
     Fit[1, 1] = Fi[1, 1]
 
+    # --- Step 3: Evaluate all 4x4x4x4 tensor components of A8_{ijklmnpq} (Paper Eq. B4) ---
     ii = (0, 1, 0, 1)
     jj = (0, 0, 1, 1)
 
@@ -407,7 +443,7 @@ def neo_hookean_A8(F00: float, F10: float, F01: float, F11: float, E: float, nu:
 
 
 # =============================================================================
-# Nonlinear FEA Assembly Kernel (Parallel over elements)
+# === 3. NONLINEAR FEA ASSEMBLY KERNEL (PARALLEL OVER ELEMENTS) ===
 # =============================================================================
 
 @njit(parallel=True, cache=True)
@@ -429,10 +465,17 @@ def assemble_fe_system_uniform(
     dvol: np.ndarray,
     Ktl_ele: np.ndarray,
 ):
-    """Assemble element internal forces, tangent stiffness values, and Gauss point states."""
+    """Assemble element internal forces, tangent stiffness values, and Gauss point states.
+
+    Implements the blended total strain energy (Paper Eq. 12):
+        Pi_e = Psi_NL(gamma * u_e; E_simped) + (1 - gamma^2) * 0.5 * u_e^T (E_simpedL * Ktl_ele) u_e
+    where ``gamma = gamma(xPhys[e]; c_vec[e], beta0)``. Flags ``distorted[e] = 1`` if any
+    Gauss point violates ``det(F) > tolj_gauss`` so the Newton solver can cut back or bump ``c``.
+    """
     nele = lm.shape[0]
     lint = Bm.shape[0]
 
+    # --- Preallocate element-level output buffers ---
     Fint_ele = np.zeros((nele, 8), dtype=np.float64)
     K_vals = np.zeros((nele, 64), dtype=np.float64)
     eleF = np.zeros((nele, lint, 4), dtype=np.float64)
@@ -442,6 +485,7 @@ def assemble_fe_system_uniform(
     distorted = np.zeros(nele, dtype=np.int8)
 
     for e in prange(nele):
+        # --- Step 1: Evaluate SIMP-penalized moduli and energy-interpolation weight gamma ---
         xf = xPhys[e]
         E0 = E0_vec[e]
         E_simped = pow_d0(xf, pE) * (E0 - E_min) + E_min
@@ -455,12 +499,12 @@ def assemble_fe_system_uniform(
         g2 = gamma * gamma
         om_g2 = 1.0 - g2
 
-        # Gather element displacement vector (8,)
+        # --- Step 2: Gather element nodal displacements u_e (8,) ---
         ue = np.empty(8, dtype=np.float64)
         for a in range(8):
             ue[a] = u[lm[e, a]]
 
-        # Linear energy contribution: pe = E_simpedL * Ktl_ele @ ue
+        # --- Step 3: Gauss quadrature loop for nonlinear Neo-Hookean force & tangent ---
         p_nl = np.zeros(8, dtype=np.float64)
         kt_nl = np.zeros((8, 8), dtype=np.float64)
         e_eng = 0.0
@@ -468,7 +512,7 @@ def assemble_fe_system_uniform(
 
         for ipt in range(lint):
             B = Bm[ipt]
-            # F = I + gamma * B @ ue
+            # Scaled deformation gradient F = I + gamma * grad(u) = I + gamma * B @ ue
             f0 = 1.0
             f1 = 0.0
             f2 = 0.0
@@ -480,15 +524,18 @@ def assemble_fe_system_uniform(
                 f2 += B[2, a] * ua
                 f3 += B[3, a] * ua
 
+            # Check Jacobian determinant J = det(F) for element inversion / distortion
             detF = f0 * f3 - f2 * f1
             if detF <= tolj_gauss or math.isnan(detF) or math.isinf(detF):
                 bad = 1
                 break
 
+            # Evaluate 1st PK stress P, material tangent A4, and strain energy density psi
             Pt, At, psi = neo_hookean_P_A4(f0, f1, f2, f3, E_simped, nu)
             dv = dvol[ipt]
             e_eng += psi * dv
 
+            # Store converged/trial Gauss states for downstream UQ and adjoint kernels
             eleF[e, ipt, 0] = f0
             eleF[e, ipt, 1] = f1
             eleF[e, ipt, 2] = f2
@@ -498,15 +545,14 @@ def assemble_fe_system_uniform(
                 for s in range(4):
                     eleA[e, ipt, r, s] = At[r, s]
 
-            # p_nl += dv * B^T @ Pt
+            # Accumulate nonlinear internal force p_nl += dV * B^T @ P
             for a in range(8):
                 acc = 0.0
                 for r in range(4):
                     acc += B[r, a] * Pt[r]
                 p_nl[a] += dv * acc
 
-            # kt_nl += dv * B^T @ At @ B
-            # First temp = At @ B (4 x 8)
+            # Accumulate nonlinear tangent stiffness kt_nl += dV * B^T @ A4 @ B
             tmp = np.empty((4, 8), dtype=np.float64)
             for r in range(4):
                 for b in range(8):
@@ -525,7 +571,9 @@ def assemble_fe_system_uniform(
             distorted[e] = 1
             continue
 
-        # Combine nonlinear + linear energy
+        # --- Step 4: Blend nonlinear and stabilizing linear-elastic element contributions ---
+        # K_e = gamma^2 * kt_nl + (1 - gamma^2) * E_simpedL * Ktl_ele
+        # Fint_e = gamma * p_nl + (1 - gamma^2) * E_simpedL * Ktl_ele @ ue
         e_lin = 0.0
         for a in range(8):
             pe_a = 0.0
@@ -542,7 +590,7 @@ def assemble_fe_system_uniform(
 
 
 # =============================================================================
-# Deterministic Adjoint Sensitivity Kernel
+# === 4. DETERMINISTIC ADJOINT SENSITIVITY KERNEL ===
 # =============================================================================
 
 @njit(parallel=True, cache=True)
@@ -565,12 +613,17 @@ def compute_det_sensitivity_kernel(
     eleP: np.ndarray,
     eleA: np.ndarray,
 ) -> np.ndarray:
-    """Compute dR/d(xPhys)^T @ lam directly element-by-element (nele,)."""
+    """Compute element-wise adjoint residual derivative ``dR/d(xPhys)^T @ lam`` (nele,).
+
+    Used both for deterministic end-compliance sensitivity and as the final zeroth-order
+    adjoint contraction ``(dR^[0]/drho_e)^T @ lambda_0`` in robust sensitivity analysis.
+    """
     nele = lm.shape[0]
     lint = Bm.shape[0]
     sens = np.zeros(nele, dtype=np.float64)
 
     for e in prange(nele):
+        # --- Step 1: Element moduli, SIMP derivatives, and gamma(xPhys) derivative ---
         xf = xPhys[e]
         E0 = E0_vec[e]
         E_simped = pow_d0(xf, pE) * (E0 - E_min) + E_min
@@ -585,6 +638,7 @@ def compute_det_sensitivity_kernel(
             gamma = 1.0
             dg = 0.0
 
+        # --- Step 2: Gather element displacement u_e and adjoint vector lambda_e ---
         ue = np.empty(8, dtype=np.float64)
         le = np.empty(8, dtype=np.float64)
         for a in range(8):
@@ -592,7 +646,7 @@ def compute_det_sensitivity_kernel(
             ue[a] = u[dof]
             le[a] = lam[dof]
 
-        # Linear energy part: d[(1 - gamma^2) * E_simpedL]/dxf * (le^T Ktl_ele ue)
+        # --- Step 3: Linear energy sensitivity: d[(1 - gamma^2) * E_simpedL]/dxf * (le^T Ktl_ele ue) ---
         c_lin_dxf = -2.0 * gamma * dg * E_simpedL + (1.0 - gamma * gamma) * dEL_dxf
         lin_quad = 0.0
         for a in range(8):
@@ -602,7 +656,7 @@ def compute_det_sensitivity_kernel(
             lin_quad += le[a] * acc
         val = c_lin_dxf * lin_quad
 
-        # Nonlinear part
+        # --- Step 4: Nonlinear Neo-Hookean sensitivity over Gauss points ---
         inv_Es = 1.0 / E_simped
         for ipt in range(lint):
             B = Bm[ipt]
@@ -610,7 +664,7 @@ def compute_det_sensitivity_kernel(
             Pt = eleP[e, ipt]
             At = eleA[e, ipt]
 
-            # Bue = B @ ue, Ble = B @ le
+            # Project nodal vectors onto displacement gradients: Bue = B @ ue, Ble = B @ le
             Bue = np.zeros(4, dtype=np.float64)
             Ble = np.zeros(4, dtype=np.float64)
             for r in range(4):
@@ -622,9 +676,9 @@ def compute_det_sensitivity_kernel(
                 Bue[r] = s1
                 Ble[r] = s2
 
+            # Apply product & chain rule to gamma * B^T @ P(F(gamma, u), E_simped):
             # dP/dxf = (dE_dxf / E_simped) * Pt + At @ (dg * Bue)
-            # g2 = dg * B^T Pt + gamma * B^T dP/dxf
-            # le^T g2 = dv * Ble^T ( (dg + gamma * dE_dxf / E_simped) * Pt + gamma * dg * At @ Bue )
+            # le^T d(gamma * B^T P)/dxf = dv * Ble^T ( (dg + gamma * dE_dxf / E_simped)*Pt + gamma*dg*At@Bue )
             coef_P = dg + gamma * dE_dxf * inv_Es
             coef_A = gamma * dg
             dot_val = 0.0
@@ -641,7 +695,7 @@ def compute_det_sensitivity_kernel(
 
 
 # =============================================================================
-# Scalar Derivative Helpers for Stochastic Perturbation (Appendix A.11)
+# === 5. SCALAR DERIVATIVE HELPERS FOR STOCHASTIC PERTURBATION (APPENDIX A.11) ===
 # =============================================================================
 
 @njit(cache=True)
@@ -671,7 +725,8 @@ def compute_element_scalar_derivs_uq1(
     geo_ub: float,
     beta_proj: float,
 ):
-    """Compute scalar values and 1st-order xi-derivatives for element e."""
+    """Compute scalar values and 1st-order xi-derivatives (dxf/dxi, dE/dxi, dEL/dxi) for element e."""
+    # --- Step 1: Nominal SIMP moduli and energy-interpolation weight gamma ---
     m = m1 + m2 + m3
     simpE = pow_d0(xf, pE)
     dsimpE = pow_d1(xf, pE)
@@ -692,6 +747,7 @@ def compute_element_scalar_derivs_uq1(
     dE_dxi = np.zeros(m, dtype=np.float64)
     dEL_dxi = np.zeros(m, dtype=np.float64)
 
+    # --- Step 2: Material UQ derivatives w.r.t. lognormal KL modes xi_2 (indices m1..m1+m2-1) ---
     if flg_mat and m2 > 0:
         dE0_factor = E0 * mat_sig
         # Exact derivative of E_simpedL = E0 * (simpEL*(1 - dminL) + dminL) w.r.t. E0
@@ -701,6 +757,7 @@ def compute_element_scalar_derivs_uq1(
             dE_dxi[m1 + k] = simpE * dE0_k
             dEL_dxi[m1 + k] = dEL_dE0 * dE0_k
 
+    # --- Step 3: Geometric UQ derivatives w.r.t. uniform threshold KL modes xi_3 (indices m1+m2..m-1) ---
     if flg_geo and proj_active and m3 > 0:
         eta0 = geo_eta0[e]
         t2 = math.tanh(beta_proj * (xopt_e - eta0))
@@ -746,7 +803,12 @@ def compute_element_scalar_derivs_full(
     geo_ub: float,
     beta_proj: float,
 ):
-    """Compute all scalar derivatives up to 2nd order in xi and 1st order in xf."""
+    """Compute all element scalar derivatives up to 2nd order in xi and 1st order in xPhys (Appendix A.11).
+
+    Evaluates derivatives of ``xPhys``, ``E_simped``, ``E_simpedL``, and ``gamma`` needed by
+    the 2nd-order perturbation solver and 1st/2nd-order robust adjoint sensitivity kernels.
+    """
+    # --- Step 1: Nominal SIMP powers (0th through 3rd derivatives) & gamma derivatives ---
     m = m1 + m2 + m3
     simpE = pow_d0(xf, pE)
     d1_pE = pow_d1(xf, pE)
@@ -777,6 +839,7 @@ def compute_element_scalar_derivs_full(
     dE0_dxi = np.zeros(m, dtype=np.float64)
     d2E0_dxi2 = np.zeros((m, m), dtype=np.float64)
 
+    # --- Step 2: 1st & 2nd derivatives of lognormal E0(xi_2) at xi = 0 ---
     if flg_mat and m2 > 0:
         f1 = E0 * mat_sig
         f2 = E0 * mat_sig * mat_sig
@@ -786,6 +849,7 @@ def compute_element_scalar_derivs_full(
             for l in range(m2):
                 d2E0_dxi2[m1 + k, m1 + l] = f2 * vk * mat_sqrt_lam_V[e, l]
 
+    # --- Step 3: 1st, 2nd, and mixed design derivatives of projected density xf(xopt, eta(xi_3)) ---
     if flg_geo and proj_active and m3 > 0:
         eta0 = geo_eta0[e]
         t1 = math.tanh(beta_proj * eta0)
@@ -814,8 +878,9 @@ def compute_element_scalar_derivs_full(
                 d2xf_dxi2[ik, il] = c2 * vk * vl
                 d3xf_dxi2dxf[ik, il] = c2_rho * vk * vl
 
-    # Derivatives of E_simped = (E0 - E_min)*xf^pE + E_min (E_min constant)
-    # and E_simpedL = E0 * ((1 - dminL)*xf^pEL + dminL)
+    # --- Step 4: Chain rule for 1st-order & mixed (xi, xPhys) derivatives of E_simped and E_simpedL ---
+    # E_simped  = (E0 - E_min)*xf^pE + E_min  (E_min constant)
+    # E_simpedL = E0 * ((1 - dminL)*xf^pEL + dminL)
     dE_dxf = (E0 - E_min) * d1_pE
     dEL_dxf = (E0 - E_minL) * d1_pEL
     om_dminL = 1.0 - dminL
@@ -837,6 +902,7 @@ def compute_element_scalar_derivs_full(
             + (E0 - E_minL) * (d2_pEL * dxf_dxi[k] + d1_pEL * d2xf_dxidxf[k])
         )
 
+    # --- Step 5: Chain rule for 2nd-order (xi_k, xi_l) & 3rd-order mixed (xi_k, xi_l, xPhys) derivatives ---
     d2E_dxi2 = np.zeros((m, m), dtype=np.float64)
     d2EL_dxi2 = np.zeros((m, m), dtype=np.float64)
     d3E_dxi2dxf = np.zeros((m, m), dtype=np.float64)
@@ -899,7 +965,7 @@ def compute_element_scalar_derivs_full(
 
 
 # =============================================================================
-# Forward UQ Assembly Kernels (1st-order and 2nd-order Perturbation)
+# === 6. FORWARD UQ ASSEMBLY KERNELS (1ST-ORDER AND 2ND-ORDER PERTURBATION) ===
 # =============================================================================
 
 @njit(parallel=True, cache=True)
@@ -935,13 +1001,19 @@ def assemble_uq1_kernel(
     geo_ub: float,
     beta_proj: float,
 ) -> np.ndarray:
-    """Compute element contributions g_int1_ele of shape (nele, 8, m)."""
+    """Assemble 1st-order stochastic perturbation RHS ``g_int1_ele`` of shape (nele, 8, m) (Paper Eq. 38).
+
+    Evaluates the explicit partial derivative ``dF_int / dxi_k`` at ``xi = 0`` for each
+    random variable ``k = 0..m-1``. Combined with ``g_ext1``, this solves the linear system:
+        K_T * (du / dxi_k) = g_ext1[:, k] - g_int1[:, k].
+    """
     nele = lm.shape[0]
     lint = Bm.shape[0]
     m = m1 + m2 + m3
     g_int1_ele = np.zeros((nele, 8, m), dtype=np.float64)
 
     for e in prange(nele):
+        # --- Step 1: Element scalar values & 1st-order xi-derivatives ---
         (
             E_simped,
             E_simpedL,
@@ -958,11 +1030,15 @@ def assemble_uq1_kernel(
             geo_lb, geo_ub, beta_proj,
         )
 
+        # --- Step 2: Gather nominal displacement u0_e and precompute element base vectors ---
         ue = np.empty(8, dtype=np.float64)
         for a in range(8):
             ue[a] = u0[lm[e, a]]
 
-        # Precompute element vectors: Ktl @ ue, p_vec = sum dvol B^T P, k1_u = sum dvol B^T A B ue
+        # Precompute mode-independent element vectors:
+        #   kl_u  = Ktl_ele @ ue
+        #   p_vec = sum_gp dV * B^T @ P
+        #   k1_u  = sum_gp dV * B^T @ A4 @ B @ ue
         kl_u = np.zeros(8, dtype=np.float64)
         for a in range(8):
             acc = 0.0
@@ -998,6 +1074,7 @@ def assemble_uq1_kernel(
                 p_vec[a] += dv * sp
                 k1_u[a] += dv * sk
 
+        # --- Step 3: Combine scalar sensitivities with base vectors for each RV k ---
         inv_Es = 1.0 / E_simped
         om_g2 = 1.0 - gamma * gamma
         for k in range(m):
@@ -1051,7 +1128,12 @@ def assemble_uq2_kernel(
     geo_ub: float,
     beta_proj: float,
 ) -> np.ndarray:
-    """Compute upper-triangle element contributions g_int2_ele of shape (nele, 8, n_pairs)."""
+    """Assemble upper-triangle 2nd-order stochastic perturbation RHS ``g_int2_ele`` (nele, 8, n_pairs) (Paper Eq. 40).
+
+    Evaluates all terms of ``d^2 F_int / (dxi_k dxi_l)`` excluding the unknown ``K_T @ u_kl^[2]``
+    LHS term, packed symmetrically for ``0 <= k <= l < m`` (``n_pairs = m*(m+1)/2``).
+    Uses the 6th-order Neo-Hookean tensor ``A6 = d^2 P / dF^2`` computed once per Gauss point.
+    """
     nele = lm.shape[0]
     lint = Bm.shape[0]
     m = m1 + m2 + m3
@@ -1059,6 +1141,7 @@ def assemble_uq2_kernel(
     g_int2_ele = np.zeros((nele, 8, n_pairs), dtype=np.float64)
 
     for e in prange(nele):
+        # --- Step 1: Element scalar values & 1st/2nd-order xi-derivatives ---
         (
             E_simped,
             E_simpedL,
@@ -1088,6 +1171,7 @@ def assemble_uq2_kernel(
             geo_lb, geo_ub, beta_proj,
         )
 
+        # --- Step 2: Gather u0_e and 1st-order displacement sensitivities du_e/dxi ---
         ue = np.empty(8, dtype=np.float64)
         due = np.empty((8, m), dtype=np.float64)
         for a in range(8):
@@ -1096,7 +1180,7 @@ def assemble_uq2_kernel(
             for k in range(m):
                 due[a, k] = du_dxi[dof, k]
 
-        # Precompute Ktl @ ue and Ktl @ due[:, k]
+        # Precompute linear-energy products Ktl @ ue and Ktl @ due[:, k]
         kl_u0 = np.zeros(8, dtype=np.float64)
         kl_u1 = np.zeros((8, m), dtype=np.float64)
         for a in range(8):
@@ -1110,7 +1194,7 @@ def assemble_uq2_kernel(
                     sk += Ktl_ele[a, b] * due[b, k]
                 kl_u1[a, k] = sk
 
-        # Linear scalar helpers h = 1 - gamma^2
+        # Linear-energy scalar helpers for h(rho) = 1 - gamma(rho)^2
         h0 = 1.0 - gamma * gamma
         h1 = -2.0 * gamma * dg
         h2 = -2.0 * (dg * dg + gamma * d2g)
@@ -1118,7 +1202,7 @@ def assemble_uq2_kernel(
         for k in range(m):
             c_k[k] = dEL_dxi[k] * h0 + E_simpedL * h1 * dxf_dxi[k]
 
-        # Precompute Gauss-point B @ ue, B @ due, dF_dxi, and A6 ONCE per ipt
+        # --- Step 3: Precompute Gauss-point B@ue, dF/dxi_k, and A6 ONCE per integration point ---
         Bue_gp = np.zeros((lint, 4), dtype=np.float64)
         dF_gp = np.zeros((lint, m, 4), dtype=np.float64)
         A6_gp = np.empty((lint, 4, 4, 4), dtype=np.float64)
@@ -1142,6 +1226,7 @@ def assemble_uq2_kernel(
                         s1 += B[r, a] * due[a, k]
                     dF_gp[ipt, k, r] = dg_dxk * Bue_gp[ipt, r] + gamma * s1
 
+        # --- Step 4: Loop over upper-triangle RV pairs (k, l) and assemble linear + nonlinear RHS ---
         inv_Es = 1.0 / E_simped
         pair = 0
         for k in range(m):
@@ -1155,7 +1240,7 @@ def assemble_uq2_kernel(
                 dEkl = d2E_dxi2[k, l]
                 cl_val = c_k[l]
 
-                # Linear energy term (Eq. 40, excluding the u_kl^[2] term which goes to LHS)
+                # Sub-step 4a: Stabilizing linear-energy term (Eq. 40, excluding u_kl^[2] on LHS)
                 h_kl = h2 * dxk * dxl + h1 * dxkl
                 c_kl = (
                     d2EL_dxi2[k, l] * h0
@@ -1168,14 +1253,12 @@ def assemble_uq2_kernel(
                 for a in range(8):
                     g_tot[a] = c_kl * kl_u0[a] + ck_val * kl_u1[a, l] + cl_val * kl_u1[a, k]
 
-                # Nonlinear part (Eq. 40, excluding gamma*E*k1*u_kl^[2])
-                # Scalar coefficients:
-                # d2(gamma*E)/(dxi_k dxi_l) / E_simped
+                # Sub-step 4b: Nonlinear hyperelastic term (Eq. 40, excluding gamma*E*k1*u_kl^[2])
+                # Scalar coefficients normalized by E_simped (since Pt, At, A6 include E_simped):
                 a_kl_s = (
                     (d2g * dxk * dxl + dg * dxkl)
                     + (dg * dxk * dEl + dg * dxl * dEk + gamma * dEkl) * inv_Es
                 )
-                # d(gamma*E)/dxi_k / E_simped
                 a_k_s = dg * dxk + gamma * dEk * inv_Es
                 a_l_s = dg * dxl + gamma * dEl * inv_Es
                 # v_kl without gamma*u_kl^[2]: (d2g*dxk*dxl + dg*dxkl)*u0 + dg*dxk*ul + dg*dxl*uk
@@ -1192,7 +1275,7 @@ def assemble_uq2_kernel(
                     dFk = dF_gp[ipt, k]
                     dFl = dF_gp[ipt, l]
 
-                    # B @ v_kl_rhs
+                    # Compute B @ v_kl_rhs
                     Bvkl = np.empty(4, dtype=np.float64)
                     for r in range(4):
                         s_uk = 0.0
@@ -1202,8 +1285,8 @@ def assemble_uq2_kernel(
                             s_ul += B[r, a] * due[a, l]
                         Bvkl[r] = vkl_u0 * Bue_gp[ipt, r] + vkl_ul * s_ul + vkl_uk * s_uk
 
-                    # Stress-like 4-vector S_kl:
-                    # a_kl_s * Pt + At @ (a_k_s * dFl + a_l_s * dFk + gamma * Bvkl) + gamma * A6:(dFk x dFl)
+                    # Form stress-like 4-vector S_kl:
+                    # S_kl = a_kl_s*Pt + At@(a_k_s*dFl + a_l_s*dFk + gamma*Bvkl) + gamma*A6:(dFk x dFl)
                     vec_A = np.empty(4, dtype=np.float64)
                     for r in range(4):
                         vec_A[r] = a_k_s * dFl[r] + a_l_s * dFk[r] + gamma * Bvkl[r]
@@ -1222,6 +1305,7 @@ def assemble_uq2_kernel(
                                 a6_v += A6[r, s, t] * fk_s * dFl[t]
                         S_kl[r] = a_kl_s * Pt[r] + at_v + gamma * a6_v
 
+                    # Integrate element force contribution g_tot += dV * B^T @ S_kl
                     for a in range(8):
                         acc = 0.0
                         for r in range(4):
@@ -1236,7 +1320,7 @@ def assemble_uq2_kernel(
 
 
 # =============================================================================
-# Adjoint Sensitivity Assembly Kernels (UQ1, UQ2, UQ3)
+# === 7. ROBUST ADJOINT SENSITIVITY ASSEMBLY KERNELS (UQ1 & UQ2) ===
 # =============================================================================
 
 @njit(parallel=True, cache=True)
@@ -1277,11 +1361,12 @@ def assemble_adjoint_uq1_kernel(
     geo_ub: float,
     beta_proj: float,
 ):
-    """Compute element contributions from R_kl^[2] contracted with mu_kl:
-        - dRkl_du0_mukl_ele: (nele, 8)
-        - dRkl_dui_mukl_ele: (nele, 8, m)
-        - dRkl_dxf_mukl_ele: (nele,)
-    Uses exact Table A1 / Eq. (A13)-(A17) formulas and computes A6, A8 ONCE per (ele, ipt).
+    """Compute element contributions from 2nd-order residual ``R_kl^[2]`` contracted with ``mu_kl``:
+        - ``dRkl_du0_ele`` : (nele, 8)    -> RHS feed into 0th-order adjoint equation (lambda_0)
+        - ``dRkl_dui_ele`` : (nele, 8, m) -> RHS feed into 1st-order adjoint equations (lambda_k)
+        - ``dRkl_dxf_ele`` : (nele,)      -> Direct design sensitivity contribution w.r.t. xPhys
+
+    Implements exact Paper Table A1 / Eqs. (A13)-(A17) and computes A6, A8 ONCE per (ele, ipt).
     """
     nele = lm.shape[0]
     lint = Bm.shape[0]
@@ -1293,6 +1378,7 @@ def assemble_adjoint_uq1_kernel(
     dRkl_dxf_ele = np.zeros(nele, dtype=np.float64)
 
     for e in prange(nele):
+        # --- Step 1: Full scalar derivatives up to 2nd order in xi & 1st order in xPhys ---
         (
             E_simped,
             E_simpedL,
@@ -1322,7 +1408,7 @@ def assemble_adjoint_uq1_kernel(
             geo_lb, geo_ub, beta_proj,
         )
 
-        # Gather element nodal vectors
+        # --- Step 2: Gather element state vectors (u0, du_dxi, d2u_dxi2) & adjoint multipliers mukl ---
         ue = np.empty(8, dtype=np.float64)
         due = np.empty((8, m), dtype=np.float64)
         d2ue = np.empty((8, n_pairs), dtype=np.float64)
@@ -1336,7 +1422,7 @@ def assemble_adjoint_uq1_kernel(
                 d2ue[a, p] = d2u_dxi2[dof, p]
                 mue[a, p] = mukl[dof, p]
 
-        # Precompute Ktl @ ue, Ktl @ due, Ktl @ d2ue, Ktl @ mue
+        # Precompute linear stiffness products Ktl @ (ue, due, d2ue, mue)
         kl_u0 = np.zeros(8, dtype=np.float64)
         kl_u1 = np.zeros((8, m), dtype=np.float64)
         kl_u2 = np.zeros((8, n_pairs), dtype=np.float64)
@@ -1360,6 +1446,7 @@ def assemble_adjoint_uq1_kernel(
                 kl_u2[a, p] = s2
                 kl_mu[a, p] = sm
 
+        # --- Step 3: Precompute per-mode scalar coefficients for linear & nonlinear energies ---
         # Linear energy scalar helpers: h = 1 - gamma^2
         h0 = 1.0 - gamma * gamma
         h1 = -2.0 * gamma * dg
@@ -1392,7 +1479,7 @@ def assemble_adjoint_uq1_kernel(
             a_krho_s[k] = gkr + (dg * dE_dxi[k] + gk * dE_dxf + gamma * d2E_dxidxf[k]) * inv_Es
             b_k_s[k] = gamma * gk
 
-        # Precompute Gauss-point B @ ue, B @ due, B @ d2ue, B @ mue, dF_k, A6, A8 ONCE per ipt
+        # --- Step 4: Precompute Gauss-point gradients (B @ u, dF_k) and A6, A8 ONCE per ipt ---
         Bue_gp = np.zeros((lint, 4), dtype=np.float64)
         Bdu_gp = np.zeros((lint, m, 4), dtype=np.float64)
         Bd2u_gp = np.zeros((lint, n_pairs, 4), dtype=np.float64)
@@ -1432,6 +1519,7 @@ def assemble_adjoint_uq1_kernel(
                     Bd2u_gp[ipt, p, r] = s2
                     Bmu_gp[ipt, p, r] = sm
 
+        # --- Step 5: Accumulate (dR_kl/du0, dR_kl/du_i, dR_kl/dxPhys) over upper-triangle pairs (k, l) ---
         acc_du0 = np.zeros(8, dtype=np.float64)
         acc_dui = np.zeros((8, m), dtype=np.float64)
         acc_dxf = 0.0
@@ -1469,7 +1557,7 @@ def assemble_adjoint_uq1_kernel(
                 hl = h1 * dxl
                 hlr = h2 * dxl + h1 * dxlr
 
-                # c_kl and c_kl_rho
+                # Sub-step 5a: Pair-wise scalar coefficients for linear & nonlinear energies
                 hkl = h2 * dxk * dxl + h1 * dxkl
                 hklr = h3 * dxk * dxl + h2 * (dxkr * dxl + dxk * dxlr + dxkl) + h1 * dxklr
                 c_kl = (
@@ -1486,7 +1574,6 @@ def assemble_adjoint_uq1_kernel(
                     + dEL_dxf * hkl + E_simpedL * hklr
                 )
 
-                # a_kl_s, b_kl_s, a_kl_rho_s
                 a_kl_s = (
                     gkl
                     + (gk * dE_dxi[l] + gl * dE_dxi[k] + gamma * d2E_dxi2[k, l]) * inv_Es
@@ -1502,7 +1589,7 @@ def assemble_adjoint_uq1_kernel(
                     ) * inv_Es
                 )
 
-                # Linear energy contributions (exact Table A1 / Eq. A13, A16, A17)
+                # Sub-step 5b: Linear energy contributions (exact Table A1 / Eqs. A13, A16, A17)
                 # 1) dRkl_dxf_mukl (linear): mue^T @ (c_klr*kl_u0 + ckr*kl_u1[l] + clr*kl_u1[k] + c_rho*kl_u2[pair])
                 lin_dxf = 0.0
                 for a in range(8):
@@ -1520,7 +1607,7 @@ def assemble_adjoint_uq1_kernel(
                     acc_dui[a, l] += ck * kl_mu[a, pair]
                 acc_dxf += lin_dxf
 
-                # Nonlinear contributions over Gauss points
+                # Sub-step 5c: Nonlinear hyperelastic contractions over Gauss points
                 coef_k1_du0 = a_kl_s * gamma + ak * gl + al * gk + b_kl_s
                 coef_k1_uk = al * gamma + bl
                 coef_k1_ul = ak * gamma + bk
@@ -1541,7 +1628,7 @@ def assemble_adjoint_uq1_kernel(
                     vk = dF_gp[ipt, k]   # B @ v_k
                     vl = dF_gp[ipt, l]   # B @ v_l
 
-                    # B @ v_kl, B @ v_krho, B @ v_lrho, B @ v_klrho
+                    # Build perturbed deformation-gradient derivatives: B @ v_kl, v_krho, v_lrho, v_klrho
                     vkl = np.empty(4, dtype=np.float64)
                     vkr = np.empty(4, dtype=np.float64)
                     vlr = np.empty(4, dtype=np.float64)
@@ -1552,7 +1639,7 @@ def assemble_adjoint_uq1_kernel(
                         vlr[r] = glr * Bue[r] + dg * Bdul[r]
                         vklr[r] = gklr * Bue[r] + gkr * Bdul[r] + glr * Bduk[r] + dg * Bd2u[r]
 
-                    # Contract Bmu with At: At_Bmu[s] = sum_r Bmu[r] * At[r, s] (At is symmetric)
+                    # Contract adjoint gradient Bmu with A4, A6, and A8 tensors
                     At_Bmu = np.zeros(4, dtype=np.float64)
                     for s in range(4):
                         acc = 0.0
@@ -1560,7 +1647,6 @@ def assemble_adjoint_uq1_kernel(
                             acc += Bmu[r] * At[r, s]
                         At_Bmu[s] = acc
 
-                    # Contract Bmu with A6: M6[s, t] = sum_r Bmu[r] * A6[r, s, t]
                     M6 = np.zeros((4, 4), dtype=np.float64)
                     for s in range(4):
                         for t in range(4):
@@ -1569,7 +1655,6 @@ def assemble_adjoint_uq1_kernel(
                                 acc += Bmu[r] * A6[r, s, t]
                             M6[s, t] = acc
 
-                    # Contract Bmu, vk, vl with A8: w8[q] = sum_{r,s,t} Bmu[r] * A8[r,s,t,q] * vk[s] * vl[t]
                     w8 = np.zeros(4, dtype=np.float64)
                     for q in range(4):
                         acc = 0.0
@@ -1656,6 +1741,7 @@ def assemble_adjoint_uq1_kernel(
 
                 pair += 1
 
+        # --- Step 6: Store element totals into global output arrays ---
         for a in range(8):
             dRkl_du0_ele[e, a] = acc_du0[a]
             for k in range(m):
@@ -1702,9 +1788,9 @@ def assemble_adjoint_uq2_kernel(
     geo_ub: float,
     beta_proj: float,
 ):
-    """Compute element contributions from R_k^[1] contracted with lambda_k (Eq. A9, A11):
-        - dRk_du0_ele: (nele, 8)
-        - dRk_dxf_ele: (nele,)
+    """Compute element contributions from 1st-order residual ``R_k^[1]`` contracted with ``lambda_k`` (Eqs. A9, A11):
+        - ``dRk_du0_ele`` : (nele, 8) -> RHS feed into 0th-order adjoint equation (lambda_0)
+        - ``dRk_dxf_ele`` : (nele,)   -> Direct design sensitivity contribution w.r.t. xPhys
     """
     nele = lm.shape[0]
     lint = Bm.shape[0]
@@ -1714,6 +1800,7 @@ def assemble_adjoint_uq2_kernel(
     dRk_dxf_ele = np.zeros(nele, dtype=np.float64)
 
     for e in prange(nele):
+        # --- Step 1: Element scalar values & 1st-order xi / mixed (xi, xPhys) derivatives ---
         (
             E_simped,
             E_simpedL,
@@ -1743,6 +1830,7 @@ def assemble_adjoint_uq2_kernel(
             geo_lb, geo_ub, beta_proj,
         )
 
+        # --- Step 2: Gather element state vectors (u0, du_dxi) & 1st-order adjoints lambdak ---
         ue = np.empty(8, dtype=np.float64)
         due = np.empty((8, m), dtype=np.float64)
         le = np.empty((8, m), dtype=np.float64)
@@ -1753,6 +1841,7 @@ def assemble_adjoint_uq2_kernel(
                 due[a, k] = du_dxi[dof, k]
                 le[a, k] = lambdak[dof, k]
 
+        # Precompute linear stiffness products Ktl @ (ue, due, le)
         kl_u0 = np.zeros(8, dtype=np.float64)
         kl_u1 = np.zeros((8, m), dtype=np.float64)
         kl_lam = np.zeros((8, m), dtype=np.float64)
@@ -1770,6 +1859,7 @@ def assemble_adjoint_uq2_kernel(
                 kl_u1[a, k] = s1
                 kl_lam[a, k] = sl
 
+        # --- Step 3: Precompute scalar helpers & Gauss-point gradients / A6 tensor ---
         h0 = 1.0 - gamma * gamma
         h1 = -2.0 * gamma * dg
         h2 = -2.0 * (dg * dg + gamma * d2g)
@@ -1801,6 +1891,7 @@ def assemble_adjoint_uq2_kernel(
                     Bdu_gp[ipt, k, r] = s1
                     Blam_gp[ipt, k, r] = sl
 
+        # --- Step 4: Accumulate (dR_k/du0, dR_k/dxPhys) summed over all random variables k = 0..m-1 ---
         acc_du0 = np.zeros(8, dtype=np.float64)
         acc_dxf = 0.0
 
@@ -1822,12 +1913,12 @@ def assemble_adjoint_uq2_kernel(
                 dg * gk + gamma * gkr + gamma * gk * dE_dxf * inv_Es
             )
 
-            # Linear energy terms
+            # Sub-step 4a: Linear energy terms
             for a in range(8):
                 acc_dxf += le[a, k] * (c_kr * kl_u0[a] + c_rho * kl_u1[a, k])
                 acc_du0[a] += c_k * kl_lam[a, k]
 
-            # Nonlinear energy terms (Eq. A9 and A11)
+            # Sub-step 4b: Nonlinear hyperelastic terms over Gauss points (Paper Eqs. A9 & A11)
             coef_k1_du0 = gamma * a_k_s + b_k_s
             for ipt in range(lint):
                 B = Bm[ipt]
@@ -1858,7 +1949,7 @@ def assemble_adjoint_uq2_kernel(
                             acc += Blam[r] * A6[r, s, t]
                         M6[s, t] = acc
 
-                # Eq. A9: dRk_dxf_lambdak
+                # Paper Eq. A9: dRk_dxf_lambdak (direct design derivative contribution)
                 dxf_gp = 0.0
                 for r in range(4):
                     dxf_gp += a_kr_s * Blam[r] * Pt[r]
@@ -1871,7 +1962,7 @@ def assemble_adjoint_uq2_kernel(
                         )
                 acc_dxf += dv * dxf_gp
 
-                # Eq. A11: dRk_du0_lambdak
+                # Paper Eq. A11: dRk_du0_lambdak (RHS feed for 0th-order adjoint lambda_0)
                 rhs_du0 = np.empty(4, dtype=np.float64)
                 for t in range(4):
                     m6_vk = 0.0
@@ -1885,6 +1976,7 @@ def assemble_adjoint_uq2_kernel(
                         acc += B[t, a] * rhs_du0[t]
                     acc_du0[a] += dv * acc
 
+        # --- Step 5: Store element totals into global output arrays ---
         for a in range(8):
             dRk_du0_ele[e, a] = acc_du0[a]
         dRk_dxf_ele[e] = acc_dxf
@@ -1892,9 +1984,13 @@ def assemble_adjoint_uq2_kernel(
     return dRk_du0_ele, dRk_dxf_ele
 
 
+# =============================================================================
+# === 8. GLOBAL SCATTER-ADD ASSEMBLY HELPERS ===
+# =============================================================================
+
 @njit(cache=True)
 def scatter_add_1d(lm: np.ndarray, ele_vecs: np.ndarray, ndof: int) -> np.ndarray:
-    """Assemble (nele, 8) element vectors into global (ndof,) vector."""
+    """Assemble (nele, 8) element vectors into a global (ndof,) vector using DOF map ``lm``."""
     out = np.zeros(ndof, dtype=np.float64)
     nele = lm.shape[0]
     for e in range(nele):
@@ -1905,7 +2001,7 @@ def scatter_add_1d(lm: np.ndarray, ele_vecs: np.ndarray, ndof: int) -> np.ndarra
 
 @njit(cache=True)
 def scatter_add_2d(lm: np.ndarray, ele_mats: np.ndarray, ndof: int) -> np.ndarray:
-    """Assemble (nele, 8, ncols) element matrices into global (ndof, ncols) matrix."""
+    """Assemble (nele, 8, ncols) multi-column element matrices into a global (ndof, ncols) matrix."""
     ncols = ele_mats.shape[2]
     out = np.zeros((ndof, ncols), dtype=np.float64)
     nele = lm.shape[0]
