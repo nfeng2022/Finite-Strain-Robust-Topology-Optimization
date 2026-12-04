@@ -151,3 +151,64 @@ def test_robust_convergence_log_output(tmp_path):
     assert "E[f0]:" in text and "Std[f0]:" in text
     assert "FEM Converged:" in text
     assert "OPTIMIZATION COMPLETED" in text
+
+
+def test_projection_after_continuation_schedule_and_geo_override(tmp_path):
+    """Verify delayed Heaviside projection activates after continuation unless geo UQ is active."""
+    from rto.config import (
+        GeometricUQConfig,
+        MaterialConfig,
+        NonlinearSolverConfig,
+        OptimizationConfig,
+        ProblemConfig,
+        SectionConfig,
+        UQConfig,
+    )
+    from rto.optimizer import TopologyOptimizer, _build_projection_schedule
+
+    mat = MaterialConfig(p_simp=3.0, p_simpL=6.0)
+    opt = OptimizationConfig(
+        continuation_enabled=True,
+        pE_ini=1.0, del_pE=1.0, pL_ini=4.0, del_pL=1.0, lp_conti=2,
+        projection_enabled=True,
+        projection_after_continuation=True,
+        eta=0.5, beta_ini=1.0, del_beta=0.5, lp_proj=2, beta_final=2.0,
+    )
+    # Continuation levels: (1, 2, 3) x lp=2 -> 6 iterations; projection starts at iter 7 (idx 6)
+    act, beta, start_it, ov = _build_projection_schedule(opt, mat, geo_uq_active=False, max_loop=12)
+    assert not ov
+    assert start_it == 7
+    assert np.all(~act[:6]) and np.all(beta[:6] == 0.0)
+    assert np.all(act[6:])
+    assert np.allclose(beta[6:], [1.0, 1.0, 1.5, 1.5, 2.0, 2.0])
+
+    # When geometric uncertainty is active, cutoff eta must be active from iteration 1
+    act_g, beta_g, start_g, ov_g = _build_projection_schedule(opt, mat, geo_uq_active=True, max_loop=12)
+    assert ov_g
+    assert start_g == 1
+    assert np.all(act_g)
+    assert np.allclose(beta_g[:6], [1.0, 1.0, 1.5, 1.5, 2.0, 2.0])
+
+    # End-to-end mini deterministic run verifying beta transitions 0 -> beta_ini after continuation
+    nelx, nely = 4, 2
+    bottom_nodes = np.arange(nelx + 1, dtype=np.int32)
+    top_nodes = nely * (nelx + 1) + np.arange(nelx + 1, dtype=np.int32)
+    loads = np.column_stack([top_nodes, np.zeros(len(top_nodes)), np.full(len(top_nodes), -0.05)])
+    mesh = build_rect_mesh(4.0, 2.0, nelx, nely, bottom_nodes, bottom_nodes, loads)
+    cfg = ProblemConfig(
+        name="mini_delayed_proj",
+        material=MaterialConfig(E=10.0, nu=0.3, p_simp=2.0, p_simpL=5.0, interp_flag=True),
+        section=SectionConfig(thickness=1.0, intp=2),
+        uq=UQConfig(enabled=False, geometric=GeometricUQConfig(enabled=False)),
+        solver=NonlinearSolverConfig(scheme_type=2, ini_incr=0.5, max_incr=0.5),
+        opt=OptimizationConfig(
+            volfrac=0.5, filter_radius=1.5, max_loop=6, mma_move=0.2,
+            continuation_enabled=True, pE_ini=1.0, del_pE=1.0, pL_ini=4.0, del_pL=1.0, lp_conti=2,
+            projection_enabled=True, projection_after_continuation=True,
+            eta=0.5, beta_ini=1.0, del_beta=0.5, lp_proj=2, beta_final=2.0,
+            symmetry_enabled=False,
+        ),
+    )
+    res = TopologyOptimizer(mesh, cfg).run(output_prefix=tmp_path / "dp", print_every=0)
+    assert np.allclose(res.history["beta"], [0.0, 0.0, 0.0, 0.0, 1.0, 1.0])
+    assert "after_conti=True (effective=True)" in res.log_path.read_text(encoding="utf-8")

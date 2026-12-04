@@ -156,8 +156,14 @@ class OptimizationLogger:
         eta_used = (
             0.5 * (uq_data.geo_lb + uq_data.geo_ub) if uq_data.flg_geometric else opt.eta
         )
+        eff_delay = bool(
+            opt.projection_after_continuation
+            and opt.continuation_enabled
+            and not uq_data.flg_geometric
+        )
         self.write_line(
             f"    Projection    : enabled={opt.projection_enabled}, eta={eta_used:.3f}, "
+            f"after_conti={opt.projection_after_continuation} (effective={eff_delay}), "
             f"lp={opt.lp_proj}, beta:{opt.beta_ini:.2f}->{opt.beta_final:.2f} (+{opt.del_beta:.2f})"
         )
         self.write_line(

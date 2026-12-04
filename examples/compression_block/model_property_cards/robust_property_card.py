@@ -116,6 +116,9 @@ OPT = OptimizationConfig(
     pL_ini=4.0,
     del_pL=0.1,
     projection_enabled=True,
+    # Choice option: set True to delay Heaviside projection until SIMP continuation completes
+    # (forced False here because GEOMETRIC_UQ.enabled=True uses cutoff eta from iter 1).
+    projection_after_continuation=False and not GEOMETRIC_UQ.enabled,
     eta=0.5,
     beta_ini=1.0,
     del_beta=0.1,
@@ -167,6 +170,9 @@ def build_problem(
     opt = OptimizationConfig(
         **{
             **OPT.__dict__,
+            "projection_after_continuation": (
+                OPT.projection_after_continuation and not (uq.enabled and uq.geometric.enabled)
+            ),
             "max_loop": OPT.max_loop if max_loop is None else max_loop,
             "save_interval": OPT.save_interval if save_interval is None else save_interval,
             "solid_elements": get_solid_elements(mesh),

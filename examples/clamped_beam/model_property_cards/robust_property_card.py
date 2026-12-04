@@ -108,6 +108,9 @@ OPT = OptimizationConfig(
     alpha_conti_switch_iter=400,
     load_std_conti_scale=8.0 / 6.0,
     projection_enabled=True,
+    # Choice option: set True to delay Heaviside projection until SIMP continuation completes
+    # (automatically forced False whenever geometric uncertainty is enabled).
+    projection_after_continuation=False,
     eta=0.5,
     beta_ini=1.0,
     del_beta=0.1,
@@ -161,6 +164,9 @@ def build_problem(
     opt = OptimizationConfig(
         **{
             **OPT.__dict__,
+            "projection_after_continuation": (
+                OPT.projection_after_continuation and not (uq.enabled and uq.geometric.enabled)
+            ),
             "max_loop": OPT.max_loop if max_loop is None else max_loop,
             "save_interval": OPT.save_interval if save_interval is None else save_interval,
             "solid_elements": get_solid_elements(mesh),

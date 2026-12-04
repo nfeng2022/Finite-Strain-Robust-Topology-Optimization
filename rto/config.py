@@ -158,6 +158,10 @@ class OptimizationConfig:
     load_std_conti_scale: float = 1.0
     # Heaviside projection
     projection_enabled: bool = True
+    # If True, delay Heaviside projection until SIMP continuation completes (beta=0 during
+    # continuation, then steps beta_ini -> beta_final). Automatically forced False whenever
+    # geometric uncertainty is enabled, since the cutoff threshold eta models geometric UQ.
+    projection_after_continuation: bool = False
     eta: float = 0.5
     beta_ini: float = 1.0
     del_beta: float = 0.1
